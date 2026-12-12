@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Whether tests/judge.py can fail: the reader broken one way at a time, each of which the judge must notice.
+
+    python3 tests/mutants.py            every mutant built and judged
+    python3 tests/mutants.py --check    only that each one's text is in the source exactly once
+
+Run it when the reader or the judge changes; CI does the second.
+"""
+import glob
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+MUTANTS = [
+    ("snappy", "if back >= n {", "if back + 1 >= n {"),
+    ("snappy", "if n >= 60 {", "if n >= 61 {"),
+    ("snappy", "back == 0 || back > made", "back == 0"),
+    ("thrift", "while shift < 64 {", "while shift < 71 {"),
+    ("runs", "if bit + bits > st[1] * 8 {", "if bit + bits > st[1] * 8 + 64 {"),
+    ("runs", "if n > end - at {", "if n > end - at + 1 {"),
+    ("column", "if level < 0 || level > present {", "if level > present {"),
+    ("column", "if k < 0 || k >= known {", "if k < 0 {"),
+    ("column", "crc.crc32_of(src) != h[3]", "crc.crc32_of(src) < 0"),
+    ("column", "if n > end - from - 4 {", "if n > end - from {"),
+    ("column", "src[h[8]..bare]", "src[0..h[7]]"),
+    ("column", "v = v & (1 << t[5]) - 1;", "v = v & 0xffffffff;"),
+    ("column", "let k = written(src, from, to, t, out);\n                        if k < 0 {", "let k = written(src, from, to, t, out);\n                        if k < 0 - 1 {"),
+    ("column", "if h[4] > st[c_left()] {", "if h[4] > st[c_left()] + 1000000 {"),
+    ("text", "part = part + per;", "part = part + per - 1;"),
+    ("text", "nanos % 1000 == 0", "nanos % 100 == 0"),
+    ("text", "if k < 0 - 4 || k >= 16 {", "if k < 0 - 5 || k >= 16 {"),
+    ("text", "if k < 0 - 4 || k >= 16 {", "if k < 0 - 4 || k >= 17 {"),
+    ("text", "w[7] = w[7] + 1;", "w[7] = w[7] + 0;"),
+    ("text", "if have <= scale {", "if have < scale {"),
+    ("text", "julian - 2440588", "julian - 2440587"),
+    ("meta", "e[7] = one;", "e[7] = 1;"),
+    ("meta", "dictionary > 0 && dictionary < first", "dictionary > first"),
+    ("meta", "if n > file - 12 {", "if n > file + 12 {"),
+    ("reader", "codec < 0 || codec > 2", "codec < 0 || codec > 9"),
+    ("reader", "return fault.repeated();", "return 0;"),
+]
+
+def main():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    cancho = os.environ.get("CANCHO", "cancho")
+    bad = 0
+    for module, old, new in MUTANTS:
+        path = os.path.join(root, "src", module + ".cho")
+        text = open(path).read()
+        if text.count(old) != 1:
+            print("FAILS  %s: %r is there %d times" % (module, old, text.count(old)))
+            bad += 1
+            continue
+        if sys.argv[1:] == ["--check"]:
+            continue
+        with tempfile.TemporaryDirectory() as d:
+            for f in glob.glob(os.path.join(root, "src", "*.cho")):
+                shutil.copy(f, d)
+            with open(os.path.join(d, module + ".cho"), "w") as f:
+                f.write(text.replace(old, new))
+            prog = os.path.join(d, "pq2csv")
+            b = subprocess.run([cancho, "build"] + sorted(glob.glob(d + "/*.cho")) + [os.path.join(root, "tools", "pq2csv.cho"), "--std", "-o", prog], capture_output=True, text=True)
+            if b.returncode:
+                print("FAILS  %s: %r does not build: %s" % (module, new, (b.stdout + b.stderr)[:300]))
+                bad += 1
+                continue
+            j = subprocess.run([sys.executable, os.path.join(root, "tests", "judge.py"), prog], capture_output=True, text=True, env=dict(os.environ, TRIES="200"))
+            noticed = j.returncode != 0
+            print("%s %s: %r -> %r" % ("ok     noticed " if noticed else "FAILS  survived", module, old[:60], new[:60]), flush=True)
+            bad += not noticed
+    if sys.argv[1:] == ["--check"] and not bad:
+        print("%d mutants apply" % len(MUTANTS))
+    return 1 if bad else 0
+
+
+sys.exit(main())

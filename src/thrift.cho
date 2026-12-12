@@ -1,0 +1,145 @@
+edition 9;
+module parquet.thrift;
+
+// Thrift's compact protocol, read only: what Parquet's footer and page headers are written in (apache/thrift,
+// thrift-compact-protocol.md). A cursor is two ints of the caller's: p[0] the next byte, p[1] not 0 once something could not
+// be read; after that every read answers 0 and moves nothing, so a caller asks once, at the end.
+//
+// Nothing here traps on any input.
+
+pub fn bad[&p](p: &p [int]) -> [] bool {
+    return p[1] != 0;
+}
+
+pub fn fail[&p](p: &!p [int]) -> [] int {
+    p[1] = 1;
+    return 0;
+}
+
+pub fn one_byte[&s, &p](src: &s [byte], p: &!p [int]) -> [] int {
+    if p[1] != 0 || p[0] >= len(src) {
+        return fail(p);
+    }
+    let b = int_of(src[p[0]]);
+    p[0] = p[0] + 1;
+    return b;
+}
+
+pub fn varint[&s, &p](src: &s [byte], p: &!p [int]) -> [] int {
+    var v = 0;
+    var shift = 0;
+    while shift < 64 {
+        let b = one_byte(src, p);
+        v = v | (b & 127) << shift;
+        if b < 128 {
+            return v;
+        }
+        shift = shift + 7;
+    }
+    return fail(p);
+}
+
+// An i16, i32 or i64.
+pub fn number[&s, &p](src: &s [byte], p: &!p [int]) -> [] int {
+    let v = varint(src, p);
+    return v >> 1 & 0x7fffffffffffffff ^ 0 - (v & 1);
+}
+
+// The next field of a struct whose last one was `last`: its id * 16 + its type; 0 at the struct's end, or if it could not
+// be read. The types: 1 true, 2 false, 3 i8, 4 i16, 5 i32, 6 i64, 7 double, 8 binary, 9 list, 10 set, 11 map, 12 struct.
+pub fn field[&s, &p](src: &s [byte], p: &!p [int], last: int) -> [] int {
+    let b = one_byte(src, p);
+    if b & 15 == 0 {
+        if b != 0 {
+            fail(p);
+        }
+        return 0;
+    }
+    var id = last + (b >> 4);
+    if b >> 4 == 0 {
+        id = number(src, p);
+    }
+    if p[1] != 0 || b & 15 > 12 || id < 0 || id > 32767 {
+        return fail(p);
+    }
+    return id * 16 + (b & 15);
+}
+
+// A list's length * 16 + the type of what is in it. Every element takes a byte at least, so a length that the bytes left
+// cannot hold is not one.
+pub fn list[&s, &p](src: &s [byte], p: &!p [int]) -> [] int {
+    let b = one_byte(src, p);
+    var n = b >> 4;
+    if n == 15 {
+        n = varint(src, p);
+    }
+    if p[1] != 0 || n < 0 || n > len(src) - p[0] {
+        return fail(p);
+    }
+    return n * 16 + (b & 15);
+}
+
+// A binary or a string: where it begins and ends.
+pub fn binary[&s, &p](src: &s [byte], p: &!p [int]) -> [] (int, int) {
+    let n = varint(src, p);
+    if p[1] != 0 || n < 0 || n > len(src) - p[0] {
+        fail(p);
+        return (0, 0);
+    }
+    let from = p[0];
+    p[0] = from + n;
+    return (from, from + n);
+}
+
+// A value of type `kind` passed over. In a list a bool is a byte; as a field it is the type itself.
+pub fn skip[&s, &p](src: &s [byte], p: &!p [int], kind: int, in_list: bool, depth: int) -> [] int {
+    if p[1] != 0 || depth > 24 {
+        return fail(p);
+    }
+    if kind == 1 || kind == 2 {
+        if in_list {
+            one_byte(src, p);
+        }
+    } else if kind == 3 {
+        one_byte(src, p);
+    } else if kind >= 4 && kind <= 6 {
+        varint(src, p);
+    } else if kind == 7 {
+        if len(src) - p[0] < 8 {
+            return fail(p);
+        }
+        p[0] = p[0] + 8;
+    } else if kind == 8 {
+        binary(src, p);
+    } else if kind == 9 || kind == 10 {
+        let l = list(src, p);
+        var i = 0;
+        while i < l >> 4 && p[1] == 0 {
+            skip(src, p, l & 15, true, depth + 1);
+            i = i + 1;
+        }
+    } else if kind == 11 {
+        let n = varint(src, p);
+        if n != 0 {
+            let kinds = one_byte(src, p);
+            if n < 0 || n > len(src) - p[0] {
+                return fail(p);
+            }
+            var i = 0;
+            while i < n && p[1] == 0 {
+                skip(src, p, kinds >> 4, true, depth + 1);
+                skip(src, p, kinds & 15, true, depth + 1);
+                i = i + 1;
+            }
+        }
+    } else if kind == 12 {
+        var h = field(src, p, 0);
+        while h != 0 {
+            skip(src, p, h & 15, false, depth + 1);
+            h = field(src, p, h >> 4);
+        }
+    } else {
+        return fail(p);
+    }
+    return 0;
+}
