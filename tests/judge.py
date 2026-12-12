@@ -290,7 +290,7 @@ def generated(prog, d):
                     t = made(rng, rows, nulls)
                     pq.write_table(t, path, compression=codec, data_page_version=version, use_dictionary=dictionary, data_page_size=page,
                                    row_group_size=group, write_page_checksum=rows % 2 == 0, store_schema=rows != 2500,
-                                   dictionary_pagesize_limit=rng.choice([600, 2 ** 20]))
+                                   dictionary_pagesize_limit=rng.choice([600, 2 ** 20]), write_batch_size=7 if rows == 3000 else 1024)
                     wrong = wrong or differs(prog, path)
                 held("PyArrow, %s, pages of version %s, %s: every type, with and without nulls" % (codec, version, "dictionaries" if dictionary else "plain"),
                      wrong is None, wrong)
