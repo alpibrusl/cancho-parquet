@@ -387,6 +387,85 @@ def refused(prog, d):
     held("rows that cannot be written are status 1", p.returncode == 1 and b"could not all" in p.stderr, p)
 
 
+def varint(n):
+    out = b""
+    while n > 127:
+        out += bytes([n & 127 | 128])
+        n >>= 7
+    return out + bytes([n])
+
+
+def number(n):
+    return varint(n << 1 if n >= 0 else (-n << 1) - 1)
+
+
+def thrift(*fields):
+    """A struct of Thrift's compact protocol: (id, value) in order; an i64, bytes, a bool, a struct already made, or a list of them."""
+    out, last = b"", 0
+    for id, v in fields:
+        kind, body = {bool: lambda: (1 if v else 2, b""), int: lambda: (6, number(v)), bytes: lambda: (8, varint(len(v)) + v),
+                      bytearray: lambda: (12, bytes(v)), list: lambda: (9, bytes([min(len(v), 15) << 4 | 12]) + (varint(len(v)) if len(v) > 14 else b"") + b"".join(v))}[type(v)]()
+        out += bytes([id - last << 4 | kind]) + body
+        last = id
+    return bytearray(out + b"\0")
+
+
+def small(*fields):
+    """The same, its ints i32."""
+    out, last = b"", 0
+    for id, v in fields:
+        if type(v) is int:
+            out += bytes([id - last << 4 | 5]) + number(v)
+        else:
+            out += bytes(thrift((id - last, v)))[:-1]
+        last = id
+    return bytearray(out + b"\0")
+
+
+def by_hand(page, header, values, physical=1, said=None, optional=1, version=None):
+    """A file of one column `c` and one page, written here byte by byte."""
+    start = 4
+    body = bytes(header) + page
+    column = [(1, physical), (3, optional), (4, b"c")] + ([(6, said)] if said is not None else [])
+    chunk = bytearray(bytes(small((1, physical)))[:-1] + bytes([4 - 1 << 4 | 5]) + number(0) + bytes(thrift((1, values), (3, len(body)), (5, start)))[:-1] + b"\0")
+    foot = bytes(small((1, 1)))[:-1] if version is None else version
+    foot += bytes(thrift((1, [small((4, b"root"), (5, 1)), small(*column)]), (2, values),
+                         (3, [thrift((1, [thrift((3, chunk))]), (3, values))])))
+    data = b"PAR1" + body + foot
+    return data + struct.pack("<I", len(foot)) + b"PAR1"
+
+
+def exact(prog, d):
+    """Files written by hand, each of them wrong in one place."""
+    path = os.path.join(d, "hand.parquet")
+
+    def page(levels, values, n, encoding=0):
+        data = (struct.pack("<I", len(levels)) + levels if levels is not None else b"") + values
+        return data, small((1, 0), (2, len(data)), (3, len(data)), (5, small((1, n), (2, encoding), (3, 3), (4, 3))))
+
+    def gives(what, file, code, text):
+        with open(path, "wb") as f:
+            f.write(file)
+        got = run(prog, [path])
+        held("by hand, " + what, got[0] == code and (got[1].decode() == text if code == 0 else got[2].startswith(text + ": ")), got)
+
+    three = struct.pack("<3i", 7, -8, 9)
+    good = by_hand(*page(b"\x06\x01", three, 3), 3)
+    gives("three values", good, 0, "c\n7\n-8\n9\n")
+    gives("a null among them, its levels packed", by_hand(*page(b"\x03\x05", three[:8], 3), 3), 0, "c\n7\n\n-8\n")
+    gives("an unsigned byte kept with its sign", by_hand(*page(None, struct.pack("<i", -1), 1), 1, said=11, optional=0), 0, "c\n255\n")
+    v2 = b"\xaa\xbb" + b"\x06\x01" + three
+    gives("a version 2 page with repetition levels before the others",
+          by_hand(v2, small((1, 3), (2, len(v2)), (3, len(v2)), (8, small((1, 3), (2, 0), (3, 3), (4, 0), (5, 2), (6, 2)))), 3), 0, "c\n7\n-8\n9\n")
+    gives("no levels where three are due", by_hand(*page(b"", three, 3), 3), 3, "parquet.damaged-data")
+    gives("a packed run without its byte", by_hand(*page(b"\x03", three, 3), 3), 3, "parquet.damaged-data")
+    gives("a repeated run without its value", by_hand(*page(b"\x06", b"\x01" + three, 3), 3), 3, "parquet.damaged-data")
+    gives("a text two bytes longer than the page", by_hand(*page(None, struct.pack("<I", 5) + b"abc", 1), 1, physical=6, optional=0), 3, "parquet.damaged-data")
+    gives("a page of more values than its column", by_hand(*page(b"\x06\x01", three, 3), 2), 3, "parquet.damaged-page")
+    gives("a number of eleven bytes in the footer", by_hand(*page(b"\x06\x01", three, 3), 3, version=b"\x15" + b"\x80" * 10 + b"\x00"), 3, "parquet.damaged-footer")
+    gives("a footer as long as the file", good[:-8] + struct.pack("<I", len(good)) + b"PAR1", 3, "parquet.damaged-footer")
+
+
 def damaged(prog, d, tries):
     """Bytes changed at random: the program answers, it never traps and never hangs."""
     rng = random.Random(2)
@@ -432,6 +511,7 @@ def main():
         with tempfile.TemporaryDirectory() as d:
             generated(prog, d)
             refused(prog, d)
+            exact(prog, d)
             damaged(prog, d, int(os.environ.get("TRIES", "300")))
     return 1 if bad else 0
 

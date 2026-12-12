@@ -41,11 +41,6 @@ MUTANTS = [
     ("reader", "codec < 0 || codec > 2", "codec < 0 || codec > 9"),
     ("reader", "return fault.repeated();", "return 0;"),
 ]
-# what is broken here changes no answer, and why
-SAME = {
-    ("column", "if level < 0 || level > present {"): "a level that is not there is -1, read as a null: only a damaged file has one",
-}
-
 
 def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -73,7 +68,7 @@ def main():
                 continue
             j = subprocess.run([sys.executable, os.path.join(root, "tests", "judge.py"), prog], capture_output=True, text=True, env=dict(os.environ, TRIES="200"))
             noticed = j.returncode != 0
-            print("%s %s: %r -> %r%s" % ("ok     noticed " if noticed else "FAILS  survived", module, old[:60], new[:60], "" if noticed else " " + SAME.get((module, old), "")), flush=True)
+            print("%s %s: %r -> %r" % ("ok     noticed " if noticed else "FAILS  survived", module, old[:60], new[:60]), flush=True)
             bad += not noticed
     if sys.argv[1:] == ["--check"] and not bad:
         print("%d mutants apply" % len(MUTANTS))
