@@ -1,0 +1,321 @@
+edition 9;
+
+// pq2csv -- a Parquet file as CSV on standard output.
+//
+//     pq2csv [--columns <a,b,...>] <file>
+//     pq2csv --schema <file>
+//
+// A null is an empty cell and an empty string is "". Status 0; 1 if the rows could not all be written; 2 if it was not
+// called as above; 3 if the file or a column of it could not be read, with one line on standard error that begins with the
+// fault's tag (src/fault.cho). Rows before a damaged page have been written by then: the status says they are not all.
+
+import parquet.fault;
+import parquet.meta;
+import parquet.reader;
+import std.buffer;
+import std.bytes;
+import std.vec;
+
+fn put_cell[&h, &c](heap: &!h Heap, out: buffer.Buffer, cell: &c [byte]) -> [heap] buffer.Buffer {
+    var quoted = len(cell) == 0;
+    var i = 0;
+    while i < len(cell) && !quoted {
+        let c = int_of(cell[i]);
+        quoted = c == ',' || c == '"' || c == '\n' || c == '\r';
+        i = i + 1;
+    }
+    var b = out;
+    if !quoted {
+        return buffer.append(heap, b, cell);
+    }
+    b = buffer.push(heap, b, byte_of('"'));
+    i = 0;
+    while i < len(cell) {
+        if int_of(cell[i]) == '"' {
+            b = buffer.push(heap, b, byte_of('"'));
+        }
+        b = buffer.push(heap, b, cell[i]);
+        i = i + 1;
+    }
+    return buffer.push(heap, b, byte_of('"'));
+}
+
+// The buffer written and emptied.
+fn flush[&i](io: &!i Io, given: buffer.Buffer) -> [io_write] buffer.Buffer {
+    var b = given;
+    borrow b as &r in {
+        write_bytes(io, buffer.bytes(r));
+    }
+    borrow mut b as &!w in {
+        buffer.clear(w);
+    }
+    return b;
+}
+
+fn complain[&i, &f, &n](io: &!i Io, why: int, file: &f [byte], name: &n [byte]) -> [err_write] int {
+    write_err(io, fault.tag(why));
+    write_err(io, ": ");
+    write_err(io, file);
+    if len(name) > 0 {
+        write_err(io, ", column ");
+        write_err(io, name);
+    }
+    write_err(io, ": ");
+    write_err(io, fault.text(why));
+    write_err(io, "\n");
+    return 3;
+}
+
+fn kind_name(kind: int, physical: int) -> [] &static [byte] {
+    if kind == meta.boolean() {
+        return "boolean";
+    }
+    if kind == meta.signed() || kind == meta.unsigned() {
+        return "integer";
+    }
+    if kind == meta.date() {
+        return "date";
+    }
+    if kind == meta.stamp() || kind == meta.int96() {
+        return "timestamp";
+    }
+    if kind == meta.time() {
+        return "time";
+    }
+    if kind == meta.decimal() {
+        return "decimal";
+    }
+    if kind == meta.floating() && physical == 4 {
+        return "float";
+    }
+    if kind == meta.floating() {
+        return "double";
+    }
+    if kind == meta.bytes() {
+        return "text";
+    }
+    if kind == meta.uuid() {
+        return "uuid";
+    }
+    return "other";
+}
+
+fn schema[&h, &i, &m](heap: &!h Heap, io: &!i Io, m: &m meta.Meta) -> [heap, io_write] int {
+    var out = buffer.append(heap, buffer.empty(heap, 1024), "column,type,nullable,readable\n");
+    var c = 0;
+    while c < meta.count(m) {
+        out = put_cell(heap, out, meta.name(m, c));
+        out = buffer.append(heap, out, ",");
+        out = buffer.append(heap, out, kind_name(meta.of(m, c, 6), meta.of(m, c, 2)));
+        if meta.of(m, c, 4) > 0 {
+            out = buffer.append(heap, out, ",true,");
+        } else {
+            out = buffer.append(heap, out, ",false,");
+        }
+        let why = reader.readable(m, c);
+        if why == 0 {
+            out = buffer.append(heap, out, "yes\n");
+        } else {
+            out = buffer.append(heap, out, fault.tag(why));
+            out = buffer.append(heap, out, "\n");
+        }
+        c = c + 1;
+    }
+    out = flush(io, out);
+    return buffer.drop(heap, out);
+}
+
+// The columns called `wanted`, a name between commas each, or all of them if it is empty, into `which`: how many, or -1 and
+// the one there is no column of.
+fn chosen[&m, &w, &o](m: &m meta.Meta, wanted: &w [byte], which: &!o [int]) -> [] (int, &w [byte]) {
+    var n = 0;
+    if len(wanted) == 0 {
+        while n < meta.count(m) {
+            which[n] = n;
+            n = n + 1;
+        }
+        return (n, wanted);
+    }
+    var from = 0;
+    while from <= len(wanted) {
+        var to = from;
+        while to < len(wanted) && int_of(wanted[to]) != ',' {
+            to = to + 1;
+        }
+        var c = 0;
+        while c < meta.count(m) && !bytes.equal(meta.name(m, c), wanted[from..to]) {
+            c = c + 1;
+        }
+        if c == meta.count(m) || n >= len(which) {
+            return (0 - 1, wanted[from..to]);
+        }
+        which[n] = c;
+        n = n + 1;
+        from = to + 1;
+    }
+    return (n, wanted);
+}
+
+fn rows[&h, &i, &f, &m, &n, &w](heap: &!h Heap, io: &!i Io, file: &!f File, m: &m meta.Meta, name: &n [byte], which: &w [int]) -> [heap, io_write, err_write, file_read] int {
+    var i = 0;
+    while i < len(which) {
+        let why = reader.readable(m, which[i]);
+        if why != 0 {
+            return complain(io, why, name, meta.name(m, which[i]));
+        }
+        i = i + 1;
+    }
+    var out = buffer.empty(heap, 65536);
+    i = 0;
+    while i < len(which) {
+        if i > 0 {
+            out = buffer.push(heap, out, byte_of(','));
+        }
+        out = put_cell(heap, out, meta.name(m, which[i]));
+        i = i + 1;
+    }
+    out = buffer.push(heap, out, byte_of('\n'));
+    var r = reader.open(heap, m, which);
+    var status = 0;
+    var going = true;
+    while going {
+        let (with, n, why) = reader.next(heap, file, m, r);
+        r = with;
+        if why != 0 {
+            borrow r as &rr in {
+                status = complain(io, why, name, meta.name(m, reader.fault_column(rr)));
+            }
+            going = false;
+        } else if n == 0 {
+            going = false;
+        } else {
+            borrow r as &rr in {
+                var row = 0;
+                while row < n {
+                    i = 0;
+                    while i < len(which) {
+                        if i > 0 {
+                            out = buffer.push(heap, out, byte_of(','));
+                        }
+                        if !reader.is_null(rr, row, i) {
+                            out = put_cell(heap, out, reader.cell(rr, row, i));
+                        }
+                        i = i + 1;
+                    }
+                    out = buffer.push(heap, out, byte_of('\n'));
+                    row = row + 1;
+                }
+            }
+            out = flush(io, out);
+        }
+    }
+    out = flush(io, out);
+    buffer.drop(heap, out);
+    reader.drop(heap, r);
+    return status;
+}
+
+fn file_of[&h, &i, &f, &n, &w](heap: &!h Heap, io: &!i Io, file: &!f File, name: &n [byte], wanted: &w [byte], only_schema: bool) -> [heap, io_write, err_write, file_read] int {
+    let (held, why) = reader.footer(heap, file);
+    var status = 0;
+    borrow held as &m in {
+        if why != 0 {
+            status = complain(io, why, name, "");
+        } else if only_schema {
+            schema(heap, io, m);
+        } else {
+            let which = box_slice(heap, meta.count(m) + len(wanted) + 1, 0);
+            borrow mut which as &!w in {
+                let (n, missing) = chosen(m, wanted, contents(w));
+                if n < 0 {
+                    write_err(io, "pq2csv: no column ");
+                    write_err(io, missing);
+                    write_err(io, " in ");
+                    write_err(io, name);
+                    write_err(io, " (pq2csv --schema lists them)\n");
+                    status = 2;
+                } else {
+                    status = rows(heap, io, file, m, name, contents(w)[0..n]);
+                }
+            }
+            unbox_slice(heap, which);
+        }
+    }
+    meta.drop(heap, held);
+    return status;
+}
+
+fn run[&h, &i, &g, &f](heap: &!h Heap, io: &!i Io, args: &g Args, fs: &f Fs("")) -> [heap, io_write, err_write, args, fs_read(""), file_read] int {
+    var only_schema = false;
+    var wanted = "";
+    var a = 1;
+    var good = true;
+    if arg_count(args) == 3 && bytes.equal(arg(args, 1), "--schema") {
+        only_schema = true;
+        a = 2;
+    } else if arg_count(args) == 4 && bytes.equal(arg(args, 1), "--columns") && len(arg(args, 2)) > 0 {
+        a = 3;
+    } else if arg_count(args) != 2 || bytes.starts_with(arg(args, 1), "--") {
+        good = false;
+    }
+    if !good {
+        write_err(io, "pq2csv [--columns <a,b,...>] <file>, or pq2csv --schema <file>\n");
+        return 2;
+    }
+    let name = arg(args, a);
+    var status = 3;
+    match open_read(fs, name) {
+        Opened::Failed(e) => {
+            complain(io, fault.io(), name, "");
+        }
+        Opened::Ok(opened) => {
+            var file = opened;
+            borrow mut file as &!h2 in {
+                if a == 3 {
+                    status = file_of(heap, io, h2, name, arg(args, 2), only_schema);
+                } else {
+                    status = file_of(heap, io, h2, name, wanted, only_schema);
+                }
+            }
+            file_close(file);
+        }
+    }
+    match flush_out(io) {
+        Done::Ok(n) => {
+        }
+        Done::Failed(e) => {
+            write_err(io, "pq2csv: the rows could not all be written\n");
+            if status == 0 {
+                status = 1;
+            }
+        }
+    }
+    return status;
+}
+
+fn main(world: World) -> [] int {
+    let Split { io, ffi, fs, heap, args, net, clock, signals, exec, tty } = split(world);
+    release(ffi);
+    release(net);
+    release(clock);
+    release(signals);
+    release(exec);
+    release(tty);
+    var o = io;
+    var h = heap;
+    var status = 3;
+    borrow mut o as &!i in {
+        borrow mut h as &!hh in {
+            borrow args as &g in {
+                borrow fs as &f in {
+                    status = run(hh, i, g, f);
+                }
+            }
+        }
+    }
+    release(o);
+    release(h);
+    release(args);
+    release(fs);
+    return status;
+}

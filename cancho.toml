@@ -1,0 +1,10 @@
+# The library is src/, modules `parquet.*`, on `std` alone; build/pq2csv is the program over it.
+[package]
+name = "cancho-parquet"
+cancho = "0.1.1"   # the release these sources are written for, and the one CI installs
+
+[[bin]]
+name = "pq2csv"
+sources = ["src", "tools"]
+std = true
+out = "build/pq2csv"

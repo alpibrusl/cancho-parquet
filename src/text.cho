@@ -1,0 +1,376 @@
+edition 9;
+module parquet.text;
+
+// A value of a Parquet column as text, the way `table` reads it back: whole numbers and decimals exact, floats the shortest
+// decimal that reads back to the same bits, dates and instants in RFC 3339. Each function writes at `at` and answers where
+// the next byte goes; the longest of them (a 32-byte decimal with its scale) fits `room()`.
+
+import std.fmt;
+import std.fmt32;
+
+pub fn room() -> [] int {
+    return 400;
+}
+
+// `v` read as unsigned.
+pub fn put_unsigned[&o](out: &!o [byte], at: int, v: int) -> [] int {
+    if v < 0 {
+        // past 2^63: the quotient by ten, which is not, and the last digit
+        let q = (v >> 1 & 0x7fffffffffffffff) / 5;
+        let a = put_unsigned(out, at, q);
+        out[a] = byte_of('0' + wrapping_sub(v, wrapping_mul(q, 10)));
+        return a + 1;
+    }
+    var x = v;
+    var digits = 1;
+    var y = x;
+    while y >= 10 {
+        y = y / 10;
+        digits = digits + 1;
+    }
+    var i = at + digits - 1;
+    while i >= at {
+        out[i] = byte_of('0' + x % 10);
+        x = x / 10;
+        i = i - 1;
+    }
+    return at + digits;
+}
+
+pub fn put_signed[&o](out: &!o [byte], at: int, v: int) -> [] int {
+    if v >= 0 {
+        return put_unsigned(out, at, v);
+    }
+    out[at] = byte_of('-');
+    return put_unsigned(out, at + 1, wrapping_sub(0, v));
+}
+
+// `v`, not negative, with zeros before it to `width` digits.
+fn put_padded[&o](out: &!o [byte], at: int, v: int, width: int) -> [] int {
+    var a = at;
+    var least = 1;
+    var i = 1;
+    while i < width {
+        least = least * 10;
+        i = i + 1;
+    }
+    while least > 1 && v < least {
+        out[a] = byte_of('0');
+        a = a + 1;
+        least = least / 10;
+    }
+    return put_unsigned(out, a, v);
+}
+
+fn floor_div(a: int, b: int) -> [] int {
+    let q = a / b;
+    if a % b < 0 {
+        return q - 1;
+    }
+    return q;
+}
+
+// The day `days` after 1970-01-01, as YYYY-MM-DD (Hinnant's civil_from_days). A year past 9999 has more digits, one before
+// 0 a minus.
+pub fn put_date[&o](out: &!o [byte], at: int, days: int) -> [] int {
+    let z = days + 719468;
+    let era = floor_div(z, 146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    var m = mp + 3;
+    if m > 12 {
+        m = m - 12;
+    }
+    var y = yoe + era * 400;
+    if m <= 2 {
+        y = y + 1;
+    }
+    var a = at;
+    if y < 0 {
+        out[a] = byte_of('-');
+        a = a + 1;
+        y = 0 - y;
+    }
+    a = put_padded(out, a, y, 4);
+    out[a] = byte_of('-');
+    a = put_padded(out, a + 1, m, 2);
+    out[a] = byte_of('-');
+    return put_padded(out, a + 1, d, 2);
+}
+
+// hh:mm:ss and, when it is not zero, the fraction in 3, 6 or 9 digits, the fewest that hold it.
+fn put_clock[&o](out: &!o [byte], at: int, seconds: int, nanos: int) -> [] int {
+    var a = put_padded(out, at, seconds / 3600, 2);
+    out[a] = byte_of(':');
+    a = put_padded(out, a + 1, seconds / 60 % 60, 2);
+    out[a] = byte_of(':');
+    a = put_padded(out, a + 1, seconds % 60, 2);
+    if nanos != 0 {
+        out[a] = byte_of('.');
+        a = a + 1;
+        if nanos % 1000000 == 0 {
+            a = put_padded(out, a, nanos / 1000000, 3);
+        } else if nanos % 1000 == 0 {
+            a = put_padded(out, a, nanos / 1000, 6);
+        } else {
+            a = put_padded(out, a, nanos, 9);
+        }
+    }
+    return a;
+}
+
+// `v` units since midnight, `per` of them to a second. -1 if that is not a time of a day.
+pub fn put_time[&o](out: &!o [byte], at: int, v: int, per: int) -> [] int {
+    if v < 0 || v / per >= 86400 {
+        return 0 - 1;
+    }
+    return put_clock(out, at, v / per, v % per * (1000000000 / per));
+}
+
+// `v` units since 1970-01-01T00:00:00, `per` of them to a second; `utc` is what makes it an instant, and writes the Z.
+pub fn put_stamp[&o](out: &!o [byte], at: int, v: int, per: int, utc: bool) -> [] int {
+    let seconds = floor_div(v, per);
+    // not v - seconds * per, which has no room at the first instant of 64 bits
+    var part = v % per;
+    if part < 0 {
+        part = part + per;
+    }
+    let days = floor_div(seconds, 86400);
+    var a = put_date(out, at, days);
+    out[a] = byte_of('T');
+    a = put_clock(out, a + 1, seconds - days * 86400, part * (1000000000 / per));
+    if utc {
+        out[a] = byte_of('Z');
+        a = a + 1;
+    }
+    return a;
+}
+
+// An INT96: the nanoseconds of a Julian day, which Spark, Hive and Impala wrote timestamps as. -1 if they are not of a day.
+pub fn put_int96[&o](out: &!o [byte], at: int, nanos: int, julian: int) -> [] int {
+    if nanos < 0 || nanos >= 86400000000000 {
+        return 0 - 1;
+    }
+    var a = put_date(out, at, julian - 2440588);
+    out[a] = byte_of('T');
+    return put_clock(out, a + 1, nanos / 1000000000, nanos % 1000000000);
+}
+
+// `digits` decimal digits at out[at..], with a point before the last `scale` of them.
+fn point[&o](out: &!o [byte], at: int, digits: int, scale: int) -> [] int {
+    if scale == 0 {
+        return at + digits;
+    }
+    // at least one digit before the point
+    var have = digits;
+    if have <= scale {
+        let zeros = scale + 1 - have;
+        copy_within(out, at + zeros, at, have);
+        var i = 0;
+        while i < zeros {
+            out[at + i] = byte_of('0');
+            i = i + 1;
+        }
+        have = scale + 1;
+    }
+    copy_within(out, at + have - scale + 1, at + have - scale, scale);
+    out[at + have - scale] = byte_of('.');
+    return at + have + 1;
+}
+
+pub fn put_decimal[&o](out: &!o [byte], at: int, v: int, scale: int) -> [] int {
+    var a = at;
+    var x = v;
+    if v < 0 {
+        out[a] = byte_of('-');
+        a = a + 1;
+        x = wrapping_sub(0, v);
+    }
+    return point(out, a, put_unsigned(out, a, x) - a, scale);
+}
+
+// A decimal of 1 to 32 bytes, the first the most significant, in two's complement.
+pub fn put_wide_decimal[&o, &s](out: &!o [byte], at: int, src: &s [byte], scale: int) -> [] int {
+    var a = at;
+    var digits = 0;
+    region r {
+        // its size in eight words of 32 bits, the first the most significant
+        let w = alloc_slice[r](8, 0);
+        let negative = int_of(src[0]) >= 128;
+        var i = 0;
+        while i < 32 {
+            var b = 0;
+            if negative {
+                b = 255;
+            }
+            if i >= 32 - len(src) {
+                b = int_of(src[i - (32 - len(src))]);
+            }
+            if negative {
+                b = 255 - b;
+            }
+            w[i / 4] = w[i / 4] << 8 | b;
+            i = i + 1;
+        }
+        if negative {
+            out[a] = byte_of('-');
+            a = a + 1;
+            var k = 7;
+            w[7] = w[7] + 1;
+            while k > 0 && w[k] > 0xffffffff {
+                w[k] = 0;
+                k = k - 1;
+                w[k] = w[k] + 1;
+            }
+        }
+        // nine digits at a time, the last first
+        let parts = alloc_slice[r](9, 0);
+        var n = 0;
+        var more = true;
+        while more {
+            var rest = 0;
+            more = false;
+            var k = 0;
+            while k < 8 {
+                let x = rest << 32 | w[k];
+                w[k] = x / 1000000000;
+                rest = x % 1000000000;
+                if w[k] != 0 {
+                    more = true;
+                }
+                k = k + 1;
+            }
+            parts[n] = rest;
+            n = n + 1;
+        }
+        var e = put_unsigned(out, a, parts[n - 1]);
+        n = n - 1;
+        while n > 0 {
+            n = n - 1;
+            e = put_padded(out, e, parts[n], 9);
+        }
+        digits = e - a;
+    }
+    return point(out, a, digits, scale);
+}
+
+// A double: the shortest decimal that reads back to it, written out between 1e-4 and 1e16 and with an exponent past them;
+// NaN, inf and -inf. The same layout as std.fmt32's.
+pub fn put_double[&o](out: &!o [byte], at: int, x: float) -> [] int {
+    if is_nan(x) {
+        return fmt.put(out, at, "NaN");
+    }
+    if x > 1.7976931348623157e308 {
+        return fmt.put(out, at, "inf");
+    }
+    if x < 0.0 - 1.7976931348623157e308 {
+        return fmt.put(out, at, "-inf");
+    }
+    var a = at;
+    if bits_of(x) < 0 {
+        out[a] = byte_of('-');
+        a = a + 1;
+    }
+    if x == 0.0 {
+        return fmt.put(out, a, "0.0");
+    }
+    region r {
+        let t = alloc_slice[r](40, byte_of(0));
+        let n = fmt.float_into(t, float_of_bits(bits_of(x) & 0x7fffffffffffffff));
+        // d[.ddd]e[-]k: the digits drawn together at the front, then k
+        var digits = 0;
+        var i = 0;
+        while int_of(t[i]) != 'e' {
+            if int_of(t[i]) != '.' {
+                t[digits] = t[i];
+                digits = digits + 1;
+            }
+            i = i + 1;
+        }
+        let mark = i;
+        var k = 0;
+        i = i + 1;
+        let small = int_of(t[i]) == '-';
+        if small {
+            i = i + 1;
+        }
+        while i < n {
+            k = k * 10 + int_of(t[i]) - '0';
+            i = i + 1;
+        }
+        if small {
+            k = 0 - k;
+        }
+        if k < 0 - 4 || k >= 16 {
+            out[a] = t[0];
+            a = a + 1;
+            if digits > 1 {
+                out[a] = byte_of('.');
+                a = fmt.put(out, a + 1, t[1..digits]);
+            }
+            a = fmt.put(out, a, t[mark..n]);
+        } else if k < 0 {
+            a = fmt.put(out, a, "0.");
+            var z = 0 - k - 1;
+            while z > 0 {
+                out[a] = byte_of('0');
+                a = a + 1;
+                z = z - 1;
+            }
+            a = fmt.put(out, a, t[0..digits]);
+        } else {
+            i = 0;
+            while i <= k || i < digits {
+                if i == k + 1 {
+                    out[a] = byte_of('.');
+                    a = a + 1;
+                }
+                if i < digits {
+                    out[a] = t[i];
+                } else {
+                    out[a] = byte_of('0');
+                }
+                a = a + 1;
+                i = i + 1;
+            }
+            if digits <= k + 1 {
+                a = fmt.put(out, a, ".0");
+            }
+        }
+    }
+    return a;
+}
+
+pub fn put_float[&o](out: &!o [byte], at: int, bits: int) -> [] int {
+    let x = f32_of_bits(bits);
+    if bits & 0x7fffffff > 0x7f800000 {
+        return fmt.put(out, at, "NaN");
+    }
+    if bits & 0x7fffffff == 0x7f800000 {
+        if bits & 0x80000000 != 0 {
+            return fmt.put(out, at, "-inf");
+        }
+        return fmt.put(out, at, "inf");
+    }
+    return at + fmt32.f32_into(out[at..len(out)], x);
+}
+
+pub fn put_uuid[&o, &s](out: &!o [byte], at: int, src: &s [byte]) -> [] int {
+    let hex = "0123456789abcdef";
+    var a = at;
+    var i = 0;
+    while i < 16 {
+        if i == 4 || i == 6 || i == 8 || i == 10 {
+            out[a] = byte_of('-');
+            a = a + 1;
+        }
+        out[a] = hex[int_of(src[i]) >> 4];
+        out[a + 1] = hex[int_of(src[i]) & 15];
+        a = a + 2;
+        i = i + 1;
+    }
+    return a;
+}

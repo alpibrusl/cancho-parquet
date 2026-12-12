@@ -1,0 +1,440 @@
+#!/usr/bin/env python3
+"""The judge of the reader: it shares no code with it.
+
+    python3 tests/judge.py build/pq2csv [<a parquet file> ...]
+
+It has two other programs, PyArrow and DuckDB, write files of every type, encoding and codec the reader says it reads, and
+holds every cell `pq2csv` prints to the value PyArrow reads from the same file. Then files it must refuse, each with the tag
+the reader gives for it. Files named after the program are held to PyArrow in the same way. Prints one line a check, `ok` or
+`FAILS`, exits 1 if any failed.
+"""
+import csv
+import datetime as dt
+import decimal
+import io
+import os
+import random
+import struct
+import subprocess
+import sys
+import tempfile
+import uuid
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+try:
+    import duckdb
+except ImportError:
+    duckdb = None  # its command line, then
+
+bad = 0
+
+
+def held(what, yes, shown=""):
+    global bad
+    print(("ok    " if yes else "FAILS ") + what + ("" if yes else ": " + str(shown)[:700]), flush=True)
+    bad += not yes
+
+
+def run(prog, args):
+    p = subprocess.run([prog] + args, capture_output=True, timeout=300)
+    return p.returncode, p.stdout, p.stderr.decode("utf-8", "replace")
+
+
+def clock(h, m, s, nanos):
+    t = "%02d:%02d:%02d" % (h, m, s)
+    if nanos:
+        digits = "%09d" % nanos
+        t += "." + (digits[:3] if digits[3:] == "000000" else digits[:6] if digits[6:] == "000" else digits)
+    return t
+
+
+def floating(x, single):
+    """The shortest decimal, written out between 1e-4 and 1e16."""
+    if x != x:
+        return "NaN"
+    if x in (float("inf"), float("-inf")):
+        return "inf" if x > 0 else "-inf"
+    if single:
+        # the fewest digits that read back to the same 32 bits, and of those the nearest
+        want = struct.pack("<f", x)
+        for digits in range(1, 18):
+            # a value half way between two of them is written away from zero, as std.fmt32 and Rust do
+            t = str(decimal.Context(prec=digits, rounding=decimal.ROUND_HALF_UP).create_decimal(decimal.Decimal(x)))
+            try:
+                if struct.pack("<f", float(t)) == want:
+                    break
+            except OverflowError:
+                continue
+        x = float(t)
+    t = repr(float(x))
+    if "e" in t:
+        m, e = t.split("e")
+        t = m + "e" + str(int(e))
+    return t
+
+
+def cell(v, t):
+    """What the reader should print for a value of an Arrow column."""
+    if v is None:
+        return None
+    if pa.types.is_boolean(t):
+        return b"true" if v else b"false"
+    if pa.types.is_integer(t):
+        return b"%d" % v
+    if pa.types.is_floating(t):
+        return floating(v, t == pa.float32()).encode()
+    if pa.types.is_decimal(t):
+        return format(v, "f").encode()
+    if pa.types.is_string(t) or pa.types.is_large_string(t):
+        return v.encode()
+    if pa.types.is_fixed_size_binary(t):
+        return str(uuid.UUID(bytes=v)).encode()
+    if pa.types.is_binary(t) or pa.types.is_large_binary(t):
+        return v
+    if pa.types.is_date(t):
+        return v.isoformat().encode()
+    if pa.types.is_dictionary(t):
+        return cell(v, t.value_type)
+    raise TypeError(t)
+
+
+def cells(column):
+    """A column's cells as the reader should print them."""
+    t = column.type
+    if isinstance(t, pa.BaseExtensionType):
+        column, t = pa.chunked_array([c.storage for c in column.chunks], t.storage_type), t.storage_type
+    if pa.types.is_timestamp(t) or pa.types.is_time(t):
+        # by the number, so that nothing is rounded to Python's microseconds
+        per = {"s": 1, "ms": 10 ** 3, "us": 10 ** 6, "ns": 10 ** 9}[t.unit]
+        wide = pa.int32() if pa.types.is_time32(t) else pa.int64()
+        out = []
+        for v in column.cast(wide).to_pylist():
+            if v is None:
+                out.append(None)
+                continue
+            s, f = divmod(v, per)
+            day, s = divmod(s, 86400)
+            text = clock(s // 3600, s // 60 % 60, s % 60, f * (10 ** 9 // per))
+            if pa.types.is_timestamp(t):
+                text = (dt.date(1970, 1, 1) + dt.timedelta(days=day)).isoformat() + "T" + text + ("Z" if t.tz else "")
+            out.append(text.encode())
+        return out
+    if pa.types.is_date64(t):
+        column = column.cast(pa.date32())
+    return [cell(v, column.type) for v in column.to_pylist()]
+
+
+def parsed(text):
+    """CSV as rows of cells, None for an empty cell with no quotes. Bytes, because a cell may not be UTF-8."""
+    rows, row, at, n = [], [], 0, len(text)
+    while at < n:
+        if text[at] == 34:
+            parts = []
+            at += 1
+            while True:
+                q = text.index(b'"', at)
+                parts.append(text[at:q])
+                at = q + 1
+                if at < n and text[at] == 34:
+                    parts.append(b'"')
+                    at += 1
+                else:
+                    break
+            row.append(b"".join(parts))
+        else:
+            e = at
+            while text[e] not in b",\n":
+                e += 1
+            row.append(text[at:e] if e > at else None)
+            at = e
+        if text[at] == 10:
+            rows.append(row)
+            row = []
+        at += 1
+    return rows
+
+
+def leaves(schema):
+    """The names of the columns that have one value a row, as the reader names them, and how to take each from a table."""
+    out = []
+
+    def walk(prefix, field, path):
+        t = field.type
+        if pa.types.is_struct(t):
+            for i in range(t.num_fields):
+                walk(prefix + field.name + ".", t.field(i), path + [i])
+        elif not pa.types.is_nested(t):
+            out.append((prefix + field.name, path))
+
+    for i, f in enumerate(schema):
+        walk("", f, [i])
+    return out
+
+
+def take(table, path):
+    column = table.column(path[0])
+    for i in path[1:]:
+        column = pa.chunked_array([c.flatten()[i] for c in column.chunks], column.type.field(i).type)
+    return column
+
+
+def differs(prog, path, only=None):
+    """None if `pq2csv` prints what PyArrow reads, else the first thing that differs."""
+    table = pq.read_table(path, partitioning=None, memory_map=False)
+    flat = leaves(table.schema)
+    if only:
+        flat = [x for x in flat if x[0] in only]
+    args = [path]
+    if only or len(flat) != len(pq.ParquetFile(path).schema):
+        args = ["--columns", ",".join(x[0] for x in flat), path]
+    code, out, err = run(prog, args)
+    if code or err:
+        return code, err
+    got = parsed(out)
+    names = [x[0].encode() for x in flat]
+    if got[0] != names:
+        return got[0], names
+    if any(len(x) != len(names) for x in got):
+        return "a row with other than %d cells" % len(names)
+    if len(got) - 1 != table.num_rows:
+        return "%d rows, not %d" % (len(got) - 1, table.num_rows)
+    for i, (name, where) in enumerate(flat):
+        want = cells(take(table, where))
+        for r, (w, g) in enumerate(zip(want, (x[i] for x in got[1:]))):
+            if w != g:
+                return name, r, "printed", g, "PyArrow", w
+    return None
+
+
+def made(rng, rows, nulls):
+    """A table with a column of every type the reader says it reads, at their edges too."""
+    def some(edge, f):
+        return [None if rng.random() < nulls else rng.choice(edge) if rng.random() < 0.1 else f() for _ in range(rows)]
+
+    def signed(bits):
+        top = 2 ** (bits - 1)
+        return some([-top, top - 1, 0, -1], lambda: rng.randrange(-top, top) >> rng.randrange(bits))
+
+    def unsigned(bits):
+        return some([0, 2 ** bits - 1, 2 ** (bits - 1)], lambda: rng.randrange(2 ** bits) >> rng.randrange(bits))
+
+    def double():
+        return rng.choice([rng.random(), rng.uniform(-1e6, 1e6), rng.randrange(1000) / 10, float(rng.randrange(10 ** 18)),
+                           struct.unpack("<d", rng.randbytes(8))[0]])
+
+    def single():
+        return struct.unpack("<f", rng.randbytes(4))[0]
+
+    odd = [0.0, -0.0, float("inf"), float("-inf"), float("nan"), 1e16, 1e-4, 9.999e-5, 1e15, 5e-324, 1.7976931348623157e308]
+    words = ["", "a", "caf\u00e9, \U0001f600", 'say "hi"', "two\nlines", " ", "\r", "x" * 3000]
+
+    def dec(digits, scale):
+        with decimal.localcontext(decimal.Context(prec=90)):
+            top = 10 ** digits - 1
+            return pa.array(some([decimal.Decimal(x).scaleb(-scale) for x in (0, 1, -1, top, -top)],
+                                 lambda: decimal.Decimal(rng.randrange(-top, top + 1) // 10 ** rng.randrange(digits)).scaleb(-scale)),
+                            pa.decimal128(digits, scale) if digits <= 38 else pa.decimal256(digits, scale))
+
+    def ints(t, low, high):
+        return pa.array(some([0, low, high, -1, 1], lambda: rng.randrange(low, high)), pa.int64()).cast(t)
+
+    days = (dt.date(1, 1, 1).toordinal() - 719163, dt.date(9999, 12, 31).toordinal() - 719163)
+    out = {
+        "bool": pa.array(some([True], lambda: rng.random() < 0.5)),
+        "double": pa.array(some(odd, double)),
+        "float": pa.array(some([x for x in odd if x == 0 or x != x or x in (1e16, 1e-4, 1e15)] + [float("inf")], single), pa.float32()),
+        "text": pa.array(some(words, lambda: "".join(rng.choice("abc, \u00f1") for _ in range(rng.randrange(40))))),
+        "few": pa.array(some(["only"], lambda: rng.choice(["red", "green", "blue"]))),
+        "bytes": pa.array(some([b"\xff\x00"], lambda: rng.randbytes(rng.randrange(9))), pa.binary()),
+        "date": ints(pa.int32(), *days).cast(pa.date32()),
+        "time_ms": pa.array(some([0, 86399999], lambda: rng.randrange(86400000)), pa.int32()).cast(pa.time32("ms")),
+        "time_us": pa.array(some([0, 86399999999], lambda: rng.randrange(86400 * 10 ** 6)), pa.int64()).cast(pa.time64("us")),
+        "time_ns": pa.array(some([0], lambda: rng.randrange(86400 * 10 ** 9)), pa.int64()).cast(pa.time64("ns")),
+    }
+    for bits in (8, 16, 32, 64):
+        out["int%d" % bits] = pa.array(signed(bits), getattr(pa, "int%d" % bits)())
+        out["uint%d" % bits] = pa.array(unsigned(bits), getattr(pa, "uint%d" % bits)())
+    for unit, per in (("ms", 10 ** 3), ("us", 10 ** 6), ("ns", 10 ** 9)):
+        for tz in (None, "UTC"):
+            low, high = (days[0] * 86400 * per, (days[1] + 1) * 86400 * per - 1) if unit != "ns" else (-2 ** 63, 2 ** 63 - 1)
+            out["stamp_%s%s" % (unit, "_utc" if tz else "")] = ints(pa.int64(), low, high).cast(pa.timestamp(unit, tz))
+    for digits, scale in ((4, 0), (9, 2), (18, 18), (38, 10), (76, 30)):
+        out["dec_%d_%d" % (digits, scale)] = dec(digits, scale)
+    inner = pa.array([None if rng.random() < nulls else {"a": rng.randrange(9), "b": rng.choice(["x", None])} for _ in range(rows)],
+                     pa.struct([("a", pa.int64()), ("b", pa.string())]))
+    out["pair"] = inner
+    return pa.table(out)
+
+
+def duck(sql):
+    if duckdb:
+        duckdb.sql(sql)
+        return
+    p = subprocess.run(["duckdb", "-c", sql], capture_output=True, text=True)
+    if p.returncode:
+        raise RuntimeError(p.stderr)
+
+
+def generated(prog, d):
+    rng = random.Random(1)
+    path = os.path.join(d, "t.parquet")
+    for codec in ("none", "snappy", "gzip"):
+        for version in ("1.0", "2.0"):
+            for dictionary in (True, False):
+                wrong = None
+                for nulls, rows, page, group in ((0.2, 3000, 2000, 1100), (0.0, 2500, 2 ** 20, 10 ** 6), (1.0, 50, 100, 20), (0.5, 0, 100, 20), (0.9, 1024, 64, 1024)):
+                    t = made(rng, rows, nulls)
+                    pq.write_table(t, path, compression=codec, data_page_version=version, use_dictionary=dictionary, data_page_size=page,
+                                   row_group_size=group, write_page_checksum=rows % 2 == 0, store_schema=rows != 2500,
+                                   dictionary_pagesize_limit=rng.choice([600, 2 ** 20]))
+                    wrong = wrong or differs(prog, path)
+                held("PyArrow, %s, pages of version %s, %s: every type, with and without nulls" % (codec, version, "dictionaries" if dictionary else "plain"),
+                     wrong is None, wrong)
+    t = made(rng, 800, 0.0)
+    strict = pa.schema([pa.field(f.name, f.type, nullable=False) for f in t.schema if f.name != "pair"])
+    pq.write_table(t.select(strict.names).cast(strict), path)
+    held("columns that cannot be null, which have no levels", differs(prog, path) is None, differs(prog, path))
+    for label, extra in (("as integers", dict(store_decimal_as_integer=True)), ("as Spark wrote timestamps (INT96)", dict(use_deprecated_int96_timestamps=True))):
+        t = made(rng, 900, 0.1)
+        if "INT96" in label:
+            names = [n for n in t.column_names if n.startswith("stamp") and "utc" not in n]
+            t = pa.table({n: pa.array([None if v is None else v // 3 for v in t[n].cast(pa.int64()).to_pylist()], pa.int64()).cast(t[n].type).cast(pa.timestamp("ns"), safe=False)
+                          for n in names if "ns" in n})
+        pq.write_table(t, path, store_schema=False, **extra)
+        held("decimals and timestamps " + label, differs(prog, path) is None, differs(prog, path))
+    pq.write_table(made(rng, 700, 0.3), path)
+    held("three columns of a file, not in the file's order", in_order(prog, path, ["text", "int64", "pair.a"]))
+
+    # DuckDB's own writer
+    query = """select i as id, i % 7 as small, case when i % 5 = 0 then null else 'name ' || (i % 100) end as name, i / 8 as ratio,
+        (i / 8)::float as ratio4, i % 3 = 0 as flag, date '2000-01-01' + (i % 9000)::int as day, timestamp '2001-02-03 04:05:06.789' + to_seconds(i * 977) as at,
+        ((i * 12345) % 99999999 / 100)::decimal(10, 2) as price, ((i * 12345) % 99999999)::decimal(30, 5) as wide, md5(i::varchar) as hash, md5(i::varchar)::uuid as tag,
+        (i * 1000003)::ubigint as big from range(%d) t(i)"""
+    for codec in ("uncompressed", "snappy", "gzip"):
+        duck("copy (%s) to '%s' (format parquet, codec '%s', row_group_size 20000)" % (query.replace("%d", "50000"), path, codec))
+        held("DuckDB, %s: 50,000 rows of thirteen types" % codec, differs(prog, path) is None, differs(prog, path))
+
+
+def in_order(prog, path, names):
+    code, out, err = run(prog, ["--columns", ",".join(names), path])
+    t = pq.read_table(path)
+    where = dict(leaves(t.schema))
+    want = list(zip(*[cells(take(t, where[n])) for n in names]))
+    return code == 0 and [tuple(r) for r in parsed(out)[1:]] == want
+
+
+def refused(prog, d):
+    path = os.path.join(d, "bad.parquet")
+    t = pa.table({"n": pa.array(range(3000)), "s": pa.array([str(i % 50) for i in range(3000)])})
+
+    def no(what, tag, args=None, column=None, rows=False):
+        code, out, err = run(prog, (args or []) + [path])
+        held(what + ": " + tag, code == 3 and err.startswith(tag + ": " + path) and err.count("\n") == 1 and (rows or not out)
+             and (column is None or ", column %s: " % column in err), (code, out[:60], err))
+
+    for codec in ("zstd", "brotli", "lz4"):
+        pq.write_table(t, path, compression=codec)
+        no("a file of " + codec, "parquet.unsupported-codec", column="n")
+    pq.write_table(t, path, compression={"n": "snappy", "s": "zstd"})
+    code, out, err = run(prog, ["--columns", "n", path])
+    held("and a column of that file that is Snappy is read", code == 0 and out.count(b"\n") == 3001, err)
+    for e in ("DELTA_BINARY_PACKED", "BYTE_STREAM_SPLIT"):
+        pq.write_table(t, path, use_dictionary=False, column_encoding={"n": e, "s": "PLAIN"})
+        no("a column of " + e, "parquet.unsupported-encoding", column="n", rows=True)
+    nested = pa.table({"n": [1, 2], "l": [[1, 2], []], "m": pa.array([[("a", 1)], []], pa.map_(pa.string(), pa.int64()))})
+    pq.write_table(nested, path)
+    no("a list", "parquet.nested-column", ["--columns", "l.list.element"], "l.list.element")
+    code, out, err = run(prog, ["--columns", "n", path])
+    held("and the column beside it is read", (code, out) == (0, b"n\n1\n2\n"), (code, out, err))
+    code, out, err = run(prog, ["--schema", path])
+    held("--schema says which can be read", code == 0 and out.decode().split("\n")[1:3] == ["n,integer,true,yes", "l.list.element,integer,true,parquet.nested-column"], out)
+    pq.write_table(pa.table({"h": pa.array([1.5], pa.float16()) if hasattr(pa, "float16") else []}), path)
+    no("a float of 16 bits", "parquet.unsupported-type", column="h")
+
+    pq.write_table(t, path, write_page_checksum=True, compression="none")
+    good = open(path, "rb").read()
+
+    def keep(data):
+        with open(path, "wb") as f:
+            f.write(data)
+
+    keep(good[:200] + bytes([good[200] ^ 1]) + good[201:])
+    no("one bit changed, in a file with checksums", "parquet.checksum", rows=True)
+    keep(good[:-100])
+    no("a file cut at its end", "parquet.not-parquet")
+    keep(b"")
+    no("an empty file", "parquet.not-parquet")
+    keep(b"a,b\n1,2\n3,4\n")
+    no("a CSV", "parquet.not-parquet")
+    keep(good[:-4] + b"PARE")
+    no("an encrypted file's mark", "parquet.encrypted")
+    keep(good[:-8] + struct.pack("<I", 2 ** 31) + b"PAR1")
+    no("a footer longer than the file", "parquet.damaged-footer")
+    keep(good[:-8] + struct.pack("<I", 40) + b"PAR1")
+    no("a footer that begins in its middle", "parquet.damaged-footer")
+    os.remove(path)
+    no("a file that is not there", "parquet.read-failed")
+    for args in ([], ["--columns", "n"], ["--what", "x"], ["a", "b"]):
+        code, out, err = run(prog, args)
+        held("called as %r: status 2 and how it is called" % args, code == 2 and not out and err.startswith("pq2csv [--columns"), (code, err))
+    keep(good)
+    code, out, err = run(prog, ["--columns", "n,zz", path])
+    held("a column the file has not: status 2 and its name", code == 2 and not out and "no column zz in " in err, (code, err))
+    with open(os.devnull) as shut:
+        p = subprocess.run([prog, path], stdout=shut, stderr=subprocess.PIPE)
+    held("rows that cannot be written are status 1", p.returncode == 1 and b"could not all" in p.stderr, p)
+
+
+def damaged(prog, d, tries):
+    """Bytes changed at random: the program answers, it never traps and never hangs."""
+    rng = random.Random(2)
+    path = os.path.join(d, "hurt.parquet")
+    wrong, codes = None, {}
+    for codec in ("none", "snappy", "gzip"):
+        for version in ("1.0", "2.0"):
+            pq.write_table(made(rng, 60, 0.3), path, compression=codec, data_page_version=version, data_page_size=200)
+            good = open(path, "rb").read()
+            footer = len(good) - 8 - struct.unpack("<I", good[-8:-4])[0]
+            for i in range(tries):
+                b = bytearray(good)
+                # half of them in the footer, where one byte is an offset or a length
+                for _ in range(rng.choice([1, 1, 2, 5])):
+                    at = rng.randrange(footer, len(b) - 8) if i % 2 else rng.randrange(4, footer)
+                    b[at] = rng.choice([0, 1, 127, 128, 255, rng.randrange(256), b[at] ^ 1 << rng.randrange(8)])
+                with open(path, "wb") as f:
+                    f.write(b)
+                try:
+                    p = subprocess.run([prog, path], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=20)
+                    code = p.returncode
+                except subprocess.TimeoutExpired:
+                    code = "hang"
+                codes[code] = codes.get(code, 0) + 1
+                if code not in (0, 3) or code == 3 and not p.stderr.startswith(b"parquet."):
+                    if wrong is None:
+                        keep = os.path.join(tempfile.gettempdir(), "pq2csv-hurt.parquet")
+                        with open(keep, "wb") as f:
+                            f.write(b)
+                        wrong = (code, keep, p.stderr[-200:])
+    held("%d damaged files: each is read or refused, none traps or hangs" % (6 * tries), wrong is None, (wrong, codes))
+    held("and most of them were refused", codes.get(3, 0) > 3 * tries // 2, codes)
+
+
+def main():
+    prog = os.path.abspath(sys.argv[1])
+    given = sys.argv[2:]
+    if given:
+        for path in given:
+            d = differs(prog, path)
+            held(path, d is None, d)
+    else:
+        with tempfile.TemporaryDirectory() as d:
+            generated(prog, d)
+            refused(prog, d)
+            damaged(prog, d, int(os.environ.get("TRIES", "300")))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
