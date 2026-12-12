@@ -22,7 +22,7 @@ pub res struct Column {
     // a dictionary's values as text, one after another, and where each ends
     words: buffer.Buffer,
     ends: vec.Vec[int],
-    // `size()` ints: the places below
+    // `size()` ints: the places below, then as many again, where `mark` keeps them
     st: Box[[int]],
 }
 
@@ -79,6 +79,11 @@ fn c_known() -> [] int {
     return 10;
 }
 
+// the bytes the dictionary's values take as text, and their ends
+fn c_words() -> [] int {
+    return 11;
+}
+
 // the column's line of the schema, from its physical type: `meta.width()` - 2 ints
 fn c_type() -> [] int {
     return 16;
@@ -93,13 +98,14 @@ fn c_runs() -> [] int {
     return 32;
 }
 
-// A page, as its header says it or once decompressed, past which it is refused: 256 MB. A writer's usual page is 1 MB.
+// A page, as its header says it or once decompressed, past which it is refused: 256 MB. A writer's usual page is 1 MB. So is
+// a row's text.
 pub fn most_page() -> [] int {
     return 268435456;
 }
 
 pub fn empty[&h, &m](heap: &!h Heap, m: &m meta.Meta, column: int) -> [heap] Column {
-    let held = box_slice(heap, size(), 0);
+    let held = box_slice(heap, 2 * size(), 0);
     borrow mut held as &!w in {
         let st = contents(w);
         st[c_column()] = column;
@@ -123,6 +129,37 @@ pub fn drop[&h](heap: &!h Heap, c: Column) -> [heap] int {
 
 pub fn index[&c](c: &c Column) -> [] int {
     return contents(c.st)[c_column()];
+}
+
+// The bytes the column holds: its page, and its dictionary as text.
+pub fn held[&c](c: &c Column) -> [] int {
+    return buffer.size(c.page) + contents(c.st)[c_words()];
+}
+
+// The values left in the page it is at.
+pub fn values[&c](c: &c Column) -> [] int {
+    return contents(c.st)[c_values()];
+}
+
+// Where the column is in its page is kept, and `back` puts it there again: the same page, its values not yet read.
+pub fn mark[&c](c: &!c Column) -> [] int {
+    let st = contents(c.st);
+    var i = 0;
+    while i < size() {
+        st[size() + i] = st[i];
+        i = i + 1;
+    }
+    return 0;
+}
+
+pub fn back[&c](c: &!c Column) -> [] int {
+    let st = contents(c.st);
+    var i = 0;
+    while i < size() {
+        st[i] = st[size() + i];
+        i = i + 1;
+    }
+    return 0;
 }
 
 // Put at the first page of its chunk of row group `group`.
@@ -368,8 +405,9 @@ fn plain[&s](src: &s [byte], from: int, end: int, each: int, physical: int) -> [
     return (from + 4, from + 4 + n);
 }
 
-// The dictionary in `page`, `n` plain values, made into text.
-fn dictionary[&h](heap: &!h Heap, c: Column, n: int) -> [heap] (Column, int) {
+// The dictionary in `page`, `n` plain values, made into text: `most` bytes of it, and of where each value ends. A value can
+// be many times longer as text, and one of no bytes is still an end.
+fn dictionary[&h](heap: &!h Heap, c: Column, n: int, most: int) -> [heap] (Column, int) {
     let Column { page, words, ends, st } = c;
     var w = words;
     var e = ends;
@@ -412,6 +450,9 @@ fn dictionary[&h](heap: &!h Heap, c: Column, n: int) -> [heap] (Column, int) {
                     e = vec.push(heap, e, made);
                     at = to;
                     i = i + 1;
+                    if why == 0 && made + 8 * i > most {
+                        why = fault.too_large();
+                    }
                 }
             }
         }
@@ -481,8 +522,9 @@ fn ready[&p, &s, &h](src: &p [byte], st: &!s [int], h: &h [int], levels: int) ->
     return fault.encoding();
 }
 
-// Pages read until one has values. `raw` is room for a page as it is in the file, shared by the columns.
-fn turn[&h, &f](heap: &!h Heap, file: &!f File, given: Column, room: buffer.Buffer) -> [heap, file_read] (Column, buffer.Buffer, int) {
+// Pages read until one has values. `raw` is room for a page as it is in the file, shared by the columns; `most` is the bytes
+// the column may hold.
+pub fn turn[&h, &f](heap: &!h Heap, file: &!f File, given: Column, room: buffer.Buffer, most: int) -> [heap, file_read] (Column, buffer.Buffer, int) {
     var c = given;
     var raw = room;
     var why = 0;
@@ -493,11 +535,13 @@ fn turn[&h, &f](heap: &!h Heap, file: &!f File, given: Column, room: buffer.Buff
             var at = 0;
             var end = 0;
             var codec = 0;
+            var kept = 0;
             borrow c as &cc in {
                 let st = contents(cc.st);
                 at = st[c_at()];
                 end = st[c_end()];
                 codec = st[c_codec()];
+                kept = st[c_words()];
             }
             if at >= end {
                 why = fault.page();
@@ -529,7 +573,7 @@ fn turn[&h, &f](heap: &!h Heap, file: &!f File, given: Column, room: buffer.Buff
             if why == 0 && h[2] > end - at - h[10] {
                 why = fault.page();
             }
-            if why == 0 && (h[1] > most_page() || h[2] > most_page()) {
+            if why == 0 && (h[1] > most_page() || h[2] > most_page() || h[1] > most - kept) {
                 why = fault.too_large();
             }
             if why == 0 {
@@ -584,11 +628,12 @@ fn turn[&h, &f](heap: &!h Heap, file: &!f File, given: Column, room: buffer.Buff
                     if h[5] != 0 && h[5] != 2 {
                         why = fault.encoding();
                     } else {
-                        let (with, w) = dictionary(heap, c, h[4]);
+                        let (with, w) = dictionary(heap, c, h[4], most - h[1]);
                         c = with;
                         why = w;
                         borrow mut c as &!cw in {
                             contents(cw.st)[c_known()] = 1;
+                            contents(cw.st)[c_words()] = buffer.size(cw.words) + 8 * vec.size(cw.ends);
                         }
                     }
                 } else if why == 0 {
@@ -613,54 +658,37 @@ fn turn[&h, &f](heap: &!h Heap, file: &!f File, given: Column, room: buffer.Buff
     return (c, raw, why);
 }
 
-// The next `n` rows of the column, as text after what `out` has. Row i's cell is put at cells[first + i * step]: where it
-// begins in `out`, where it ends, and 1 if it is null.
-pub fn fill[&h, &f, &l](heap: &!h Heap, file: &!f File, given: Column, room: buffer.Buffer, into: buffer.Buffer, cells: &!l [int], first: int, step: int, n: int) -> [heap, file_read] (Column, buffer.Buffer, buffer.Buffer, int) {
-    var c = given;
-    var raw = room;
+// The next `n` rows of the column, no more than its page has values, as text after what `out` has. Row i's cell is put at
+// cells[first + i * step]: where it begins in `out`, where it ends, and 1 if it is null. It stops with `full()` once `out` has
+// more than `most` bytes.
+pub fn fill[&h, &l](heap: &!h Heap, given: Column, into: buffer.Buffer, cells: &!l [int], first: int, step: int, n: int, most: int) -> [heap] (Column, buffer.Buffer, int) {
     var out = into;
     var why = 0;
-    var row = 0;
+    let Column { page, words, ends, st } = given;
+    var held = st;
     region r {
         let one = alloc_slice[r](text.room(), byte_of(0));
-        while why == 0 && row < n {
-            var left = 0;
-            borrow c as &cc in {
-                left = contents(cc.st)[c_values()];
-            }
-            if left == 0 {
-                let (with, b, w) = turn(heap, file, c, raw);
-                c = with;
-                raw = b;
-                why = w;
-            } else {
-                var take = n - row;
-                if take > left {
-                    take = left;
-                }
-                let Column { page, words, ends, st } = c;
-                var held = st;
-                borrow page as &pp in {
-                    borrow words as &ww in {
-                        borrow ends as &ee in {
-                            borrow mut held as &!hh in {
-                                let (b, w) = cells_of(heap, buffer.bytes(pp), buffer.bytes(ww), ee, contents(hh), out, one, cells, first + row * step, step, take);
-                                out = b;
-                                why = w;
-                            }
-                        }
+        borrow page as &pp in {
+            borrow words as &ww in {
+                borrow ends as &ee in {
+                    borrow mut held as &!hh in {
+                        let (b, w) = cells_of(heap, buffer.bytes(pp), buffer.bytes(ww), ee, contents(hh), out, one, cells, first, step, n, most);
+                        out = b;
+                        why = w;
                     }
                 }
-                c = Column { page: page, words: words, ends: ends, st: held };
-                row = row + take;
             }
         }
     }
-    return (c, raw, out, why);
+    return (Column { page: page, words: words, ends: ends, st: held }, out, why);
 }
 
-// `n` rows that are all in this page.
-fn cells_of[&h, &p, &w, &e, &s, &o, &l](heap: &!h Heap, src: &p [byte], words: &w [byte], ends: &e vec.Vec[int], st: &!s [int], into: buffer.Buffer, one: &!o [byte], cells: &!l [int], first: int, step: int, n: int) -> [heap] (buffer.Buffer, int) {
+// Not a fault of the file: the rows asked for are more text than was allowed.
+pub fn full() -> [] int {
+    return 0 - 1;
+}
+
+fn cells_of[&h, &p, &w, &e, &s, &o, &l](heap: &!h Heap, src: &p [byte], words: &w [byte], ends: &e vec.Vec[int], st: &!s [int], into: buffer.Buffer, one: &!o [byte], cells: &!l [int], first: int, step: int, n: int, most: int) -> [heap] (buffer.Buffer, int) {
     var out = into;
     var why = 0;
     let present = st[c_type() + 2];
@@ -748,6 +776,9 @@ fn cells_of[&h, &p, &w, &e, &s, &o, &l](heap: &!h Heap, src: &p [byte], words: &
             }
         }
         cells[cell + 1] = made;
+        if made > most && why == 0 {
+            why = full();
+        }
         cell = cell + step;
         i = i + 1;
     }

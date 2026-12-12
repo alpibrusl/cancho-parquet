@@ -10,7 +10,8 @@ never touches
     signals
     other programs
     foreign code
-provably pure (114 of 216)
+provably pure (121 of 228)
+    above
     bad
     base
     boolean
@@ -30,6 +31,7 @@ provably pure (114 of 216)
     c_to
     c_type
     c_values
+    c_words
     ceil_int
     cell
     checksum
@@ -59,9 +61,11 @@ provably pure (114 of 216)
     floor_div
     footer
     footer_size
+    full
     get$int
     grisu
     group_count
+    held
     index
     int96
     io
@@ -81,8 +85,10 @@ provably pure (114 of 216)
     most
     most_depth
     most_footer
+    most_held
     most_page
     most_path
+    most_text
     mul_f
     mul_shift
     multiple_of_pow2
@@ -123,5 +129,6 @@ provably pure (114 of 216)
     usable
     uuid
     value
+    values
     wide
     width

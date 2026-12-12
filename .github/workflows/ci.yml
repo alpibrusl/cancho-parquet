@@ -22,6 +22,9 @@ jobs:
       - name: Build
         run: cancho build
 
+      - name: The published stores are what the sources say
+        run: sh scripts/publish.sh --check
+
       - name: What the program can reach is what docs/authority.txt says
         run: cancho authority src/*.cho tools/pq2csv.cho --std | diff docs/authority.txt -
 

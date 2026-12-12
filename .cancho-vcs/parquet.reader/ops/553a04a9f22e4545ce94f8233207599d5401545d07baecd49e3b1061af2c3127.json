@@ -1,0 +1,13 @@
+{
+  "op_id": "553a04a9f22e4545ce94f8233207599d5401545d07baecd49e3b1061af2c3127",
+  "operation": {
+    "kind": "AddFunction",
+    "sig_id": "c7063c063a84a75b49d5b063dca0a9ee8b06c2151405a9c32feff7aebd15cc80",
+    "stage_id": "9dd3c51ecf22d7a521f9015a5ecefc48288a83e12c8e2df13341cb43f44b59fb",
+    "effects": [
+      "file_read",
+      "heap"
+    ],
+    "edition": 1
+  }
+}

@@ -23,8 +23,12 @@ gzip is `std.flate`, CRC-32 is `std.crc`.
 - **A cell is text.** The first user is a tool whose engine takes a record's bytes and where each field is
   (cancho-table, `docs/readers.md`). `reader` gives that: one run of bytes for the batch, and three ints a cell.
 - **A dictionary's values become text once**, when its page is read; a row then copies them.
-- **Memory is a page and a dictionary a column**, and one batch of rows. A page over 256 MB or a footer over 64 MB, as their
-  own headers say it, is refused before room is made for it.
+- **Memory has a bound that the file cannot move.** A page is at most 256 MB and a footer 64 MB, as their own headers say it,
+  refused before room is made for them. The pages and dictionaries of all the columns together are at most 1 GB, a
+  dictionary counted as the text it becomes. A batch is at most 64 MB of text: it is made again with half the rows until it
+  is, and a single row is at most 256 MB. The process can have more than twice that for a moment, when a buffer grows (2.3 GB
+  is the most the judge has made it take, with a file of 254 KB made for it); a usual file takes a few MB. So a batch is never of two pages of a column. (Without the last bound a 938 KB
+  file, one long value that every row points at, took 44 GB.)
 - **Nothing in a file can trap the program.** Every length and offset is compared with what is left before it is used or added
   to anything. The judge changes bytes at random to try it.
 - **A file is judged as it is read.** The footer is whole before a row is given; a damaged page is found when its turn comes,

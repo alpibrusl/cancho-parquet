@@ -245,6 +245,22 @@ fn file_of[&h, &i, &f, &n, &w](heap: &!h Heap, io: &!i Io, file: &!f File, name:
     return status;
 }
 
+// Whether a part of the path is `..`, which a program that opens it is stopped for.
+fn above[&p](path: &p [byte]) -> [] bool {
+    var from = 0;
+    var i = 0;
+    while i <= len(path) {
+        if i == len(path) || int_of(path[i]) == '/' {
+            if bytes.equal(path[from..i], "..") {
+                return true;
+            }
+            from = i + 1;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
 fn run[&h, &i, &g, &f](heap: &!h Heap, io: &!i Io, args: &g Args, fs: &f Fs("")) -> [heap, io_write, err_write, args, fs_read(""), file_read] int {
     var only_schema = false;
     var wanted = "";
@@ -263,6 +279,10 @@ fn run[&h, &i, &g, &f](heap: &!h Heap, io: &!i Io, args: &g Args, fs: &f Fs(""))
         return 2;
     }
     let name = arg(args, a);
+    if above(name) {
+        write_err(io, "pq2csv: a path with .. in it is not opened; give the file's whole path\n");
+        return 2;
+    }
     var status = 3;
     match open_read(fs, name) {
         Opened::Failed(e) => {

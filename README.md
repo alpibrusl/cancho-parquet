@@ -30,8 +30,19 @@ seven columns becomes 412 MB of CSV in 1.9 s, in 8 MB of memory; two of its colu
 
 ## As a library
 
-`src/reader.cho` gives a file's rows 1,024 at a time, each cell text, to a program that opened the file itself; the library
-opens nothing. `docs/design.md` says how it is made and what it refuses.
+`src/reader.cho` gives a file's rows up to 1,024 at a time, each cell text, to a program that opened the file itself; the
+library opens nothing. `docs/design.md` says how it is made, what it refuses and the most memory it takes.
+
+It is published as a store a module in `.cancho-vcs`, which a project depends on by commit:
+
+```toml
+[dependencies.reader]
+git = "https://github.com/alpibrusl/cancho-parquet"
+rev = "<commit>"
+path = ".cancho-vcs/parquet.reader"
+```
+
+After a change to `src`, `sh scripts/publish.sh` writes the stores again; CI runs it with `--check`.
 
 ## Tests
 

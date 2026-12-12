@@ -14,6 +14,11 @@ import sys
 import tempfile
 
 MUTANTS = [
+    ("column", "if made > most && why == 0 {", "if false {"),
+    ("column", "if why == 0 && made + 8 * i > most {", "if false {"),
+    ("column", "        st[i] = st[size() + i];", "        st[i] = st[i];"),
+    ("reader", "            most = column.most_page();", "            most = most_text();"),
+    ("reader", "                if has < rows {", "                if false {"),
     ("snappy", "if back >= n {", "if back + 1 >= n {"),
     ("snappy", "if n >= 60 {", "if n >= 61 {"),
     ("snappy", "back == 0 || back > made", "back == 0"),
