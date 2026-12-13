@@ -245,16 +245,13 @@ fn file_of[&h, &i, &f, &n, &w](heap: &!h Heap, io: &!i Io, file: &!f File, name:
     return status;
 }
 
-// Whether a part of the path is `..`, which a program that opens it is stopped for.
-fn above[&p](path: &p [byte]) -> [] bool {
-    var from = 0;
-    var i = 0;
-    while i <= len(path) {
-        if i == len(path) || int_of(path[i]) == '/' {
-            if bytes.equal(path[from..i], "..") {
-                return true;
-            }
-            from = i + 1;
+// Whether two dots are together in the path, a name's own (`a..b`) or not: a program that opens such a path is stopped,
+// without a word.
+fn dotted[&p](path: &p [byte]) -> [] bool {
+    var i = 1;
+    while i < len(path) {
+        if int_of(path[i - 1]) == '.' && int_of(path[i]) == '.' {
+            return true;
         }
         i = i + 1;
     }
@@ -279,8 +276,8 @@ fn run[&h, &i, &g, &f](heap: &!h Heap, io: &!i Io, args: &g Args, fs: &f Fs(""))
         return 2;
     }
     let name = arg(args, a);
-    if above(name) {
-        write_err(io, "pq2csv: a path with .. in it is not opened; give the file's whole path\n");
+    if dotted(name) {
+        write_err(io, "pq2csv: a path with two dots together is not opened; name the file without them\n");
         return 2;
     }
     var status = 3;

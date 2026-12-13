@@ -512,8 +512,9 @@ def bounded(prog, d):
         f.write(by_hand(page, small((1, 2), (2, 1 << 28), (3, len(page)), (7, small((1, many), (2, 0)))), 1, optional=0, codec=2))
     code, n, seen, said, most = weighed(prog, [path])
     held("a dictionary of 67 million numbers, in a file of %d KB" % (os.path.getsize(path) >> 10), code == 3 and said.startswith("parquet.too-large: "), (code, said, most))
-    got = run(prog, [os.path.join(d, "..", "small.parquet")])
-    held("a path with .. in it", got[0] == 2 and ".." in got[2], got)
+    for what, name in (("a path through ..", os.path.join("..", "small.parquet")), ("two dots inside a name", "a..b.parquet")):
+        got = run(prog, [os.path.join(d, name)])
+        held(what, got[0] == 2 and got[1] in ("", b"") and "two dots" in got[2], got)
 
 
 def damaged(prog, d, tries):
