@@ -11,6 +11,8 @@ the reader gives for it. Files named after the program are held to PyArrow in th
 import csv
 import datetime as dt
 import decimal
+import gzip
+import hashlib
 import io
 import os
 import random
@@ -288,7 +290,7 @@ def generated(prog, d):
                     t = made(rng, rows, nulls)
                     pq.write_table(t, path, compression=codec, data_page_version=version, use_dictionary=dictionary, data_page_size=page,
                                    row_group_size=group, write_page_checksum=rows % 2 == 0, store_schema=rows != 2500,
-                                   dictionary_pagesize_limit=rng.choice([600, 2 ** 20]))
+                                   dictionary_pagesize_limit=rng.choice([600, 2 ** 20]), write_batch_size=7 if rows == 3000 else 1024)
                     wrong = wrong or differs(prog, path)
                 held("PyArrow, %s, pages of version %s, %s: every type, with and without nulls" % (codec, version, "dictionaries" if dictionary else "plain"),
                      wrong is None, wrong)
@@ -422,12 +424,12 @@ def small(*fields):
     return bytearray(out + b"\0")
 
 
-def by_hand(page, header, values, physical=1, said=None, optional=1, version=None):
+def by_hand(page, header, values, physical=1, said=None, optional=1, version=None, codec=0):
     """A file of one column `c` and one page, written here byte by byte."""
     start = 4
     body = bytes(header) + page
-    column = [(1, physical), (3, optional), (4, b"c")] + ([(6, said)] if said is not None else [])
-    chunk = bytearray(bytes(small((1, physical)))[:-1] + bytes([4 - 1 << 4 | 5]) + number(0) + bytes(thrift((1, values), (3, len(body)), (5, start)))[:-1] + b"\0")
+    column = [(1, physical)] + [(3, optional), (4, b"c")] + ([(6, said)] if said is not None else [])
+    chunk = bytearray(bytes(small((1, physical)))[:-1] + bytes([4 - 1 << 4 | 5]) + number(codec) + bytes(thrift((1, values), (3, len(body)), (5, start)))[:-1] + b"\0")
     foot = bytes(small((1, 1)))[:-1] if version is None else version
     foot += bytes(thrift((1, [small((4, b"root"), (5, 1)), small(*column)]), (2, values),
                          (3, [thrift((1, [thrift((3, chunk))]), (3, values))])))
@@ -464,6 +466,54 @@ def exact(prog, d):
     gives("a page of more values than its column", by_hand(*page(b"\x06\x01", three, 3), 2), 3, "parquet.damaged-page")
     gives("a number of eleven bytes in the footer", by_hand(*page(b"\x06\x01", three, 3), 3, version=b"\x15" + b"\x80" * 10 + b"\x00"), 3, "parquet.damaged-footer")
     gives("a footer as long as the file", good[:-8] + struct.pack("<I", len(good)) + b"PAR1", 3, "parquet.damaged-footer")
+
+
+def weighed(prog, args):
+    """The status, the output's bytes and their hash, what was said, and the most memory it had, in MB."""
+    said = tempfile.TemporaryFile()
+    p = subprocess.Popen([prog] + args, stdout=subprocess.PIPE, stderr=said)
+    n, seen = 0, hashlib.sha256()
+    while True:
+        part = p.stdout.read(1 << 20)
+        if not part:
+            break
+        n += len(part)
+        seen.update(part)
+    _, status, used = os.wait4(p.pid, 0)
+    p.returncode = os.waitstatus_to_exitcode(status)
+    p.stdout.close()
+    said.seek(0)
+    return p.returncode, n, seen.hexdigest(), said.read().decode(), used.ru_maxrss / (1 << 20 if sys.platform == "darwin" else 1 << 10)
+
+
+def bounded(prog, d):
+    """Small files that say a lot."""
+    path = os.path.join(d, "small.parquet")
+
+    def long(size, rows):
+        words = pa.array(["x" * size, "", "y"])
+        which = pa.array([0 if i % 7 else 1 + i % 2 for i in range(rows)], pa.int32())
+        pq.write_table(pa.table({"n": pa.array(range(rows)), "a": pa.DictionaryArray.from_arrays(which, words)}), path, write_statistics=False, dictionary_pagesize_limit=10**9)
+        want = hashlib.sha256(b"n,a\n")
+        for i in range(rows):
+            want.update(b"%d," % i + (b"x" * size if i % 7 else b'""' if i % 2 == 0 else b"y") + b"\n")
+        return want.hexdigest()
+
+    want = long(2_000_000, 1500)
+    code, n, seen, said, most = weighed(prog, [path])
+    held("a text of 2 MB on 1,286 rows of 1,500, from a file of %d KB: every byte, in under 400 MB" % (os.path.getsize(path) >> 10),
+         (code, seen) == (0, want) and most < 400, (code, n, said, most))
+    want = long(90_000_000, 3)
+    code, n, seen, said, most = weighed(prog, [path])
+    held("a row longer than a batch's text", (code, seen) == (0, want), (code, n, said, most))
+    many = (1 << 28) // 4
+    page = gzip.compress(struct.pack("<i", -2147483648) * many, 6)
+    with open(path, "wb") as f:
+        f.write(by_hand(page, small((1, 2), (2, 1 << 28), (3, len(page)), (7, small((1, many), (2, 0)))), 1, optional=0, codec=2))
+    code, n, seen, said, most = weighed(prog, [path])
+    held("a dictionary of 67 million numbers, in a file of %d KB" % (os.path.getsize(path) >> 10), code == 3 and said.startswith("parquet.too-large: "), (code, said, most))
+    got = run(prog, [os.path.join(d, "..", "small.parquet")])
+    held("a path with .. in it", got[0] == 2 and ".." in got[2], got)
 
 
 def damaged(prog, d, tries):
@@ -512,6 +562,7 @@ def main():
             generated(prog, d)
             refused(prog, d)
             exact(prog, d)
+            bounded(prog, d)
             damaged(prog, d, int(os.environ.get("TRIES", "300")))
     return 1 if bad else 0
 

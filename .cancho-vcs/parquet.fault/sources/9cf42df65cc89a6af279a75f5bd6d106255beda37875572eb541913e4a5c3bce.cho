@@ -1,0 +1,146 @@
+edition 9;
+module parquet.fault;
+
+// Why a file, or a column of it, could not be read. A caller shows `tag` to a program and `text` to a person.
+
+pub fn not_parquet() -> [] int {
+    return 1;
+}
+
+pub fn encrypted() -> [] int {
+    return 2;
+}
+
+pub fn footer() -> [] int {
+    return 3;
+}
+
+pub fn elsewhere() -> [] int {
+    return 4;
+}
+
+pub fn repeated() -> [] int {
+    return 5;
+}
+
+pub fn kind() -> [] int {
+    return 6;
+}
+
+pub fn codec() -> [] int {
+    return 7;
+}
+
+pub fn encoding() -> [] int {
+    return 8;
+}
+
+pub fn page() -> [] int {
+    return 9;
+}
+
+pub fn data() -> [] int {
+    return 10;
+}
+
+pub fn checksum() -> [] int {
+    return 11;
+}
+
+pub fn too_large() -> [] int {
+    return 12;
+}
+
+pub fn io() -> [] int {
+    return 13;
+}
+
+pub fn value() -> [] int {
+    return 14;
+}
+
+pub fn tag(why: int) -> [] &static [byte] {
+    if why == 1 {
+        return "parquet.not-parquet";
+    }
+    if why == 2 {
+        return "parquet.encrypted";
+    }
+    if why == 3 {
+        return "parquet.damaged-footer";
+    }
+    if why == 4 {
+        return "parquet.other-file";
+    }
+    if why == 5 {
+        return "parquet.nested-column";
+    }
+    if why == 6 {
+        return "parquet.unsupported-type";
+    }
+    if why == 7 {
+        return "parquet.unsupported-codec";
+    }
+    if why == 8 {
+        return "parquet.unsupported-encoding";
+    }
+    if why == 9 {
+        return "parquet.damaged-page";
+    }
+    if why == 10 {
+        return "parquet.damaged-data";
+    }
+    if why == 11 {
+        return "parquet.checksum";
+    }
+    if why == 12 {
+        return "parquet.too-large";
+    }
+    if why == 13 {
+        return "parquet.read-failed";
+    }
+    return "parquet.bad-value";
+}
+
+pub fn text(why: int) -> [] &static [byte] {
+    if why == 1 {
+        return "not a Parquet file: it does not end in PAR1";
+    }
+    if why == 2 {
+        return "the file is encrypted";
+    }
+    if why == 3 {
+        return "the footer could not be read: the file was cut or damaged";
+    }
+    if why == 4 {
+        return "a column's data is in another file";
+    }
+    if why == 5 {
+        return "the column is inside a list or a map, so it has not one value a row";
+    }
+    if why == 6 {
+        return "a type this does not read";
+    }
+    if why == 7 {
+        return "compressed with a codec this does not read: it reads Snappy, gzip and none";
+    }
+    if why == 8 {
+        return "an encoding this does not read: it reads plain, dictionary and run-length";
+    }
+    if why == 9 {
+        return "a page's header could not be read";
+    }
+    if why == 10 {
+        return "a page's data could not be decoded";
+    }
+    if why == 11 {
+        return "a page's checksum is not its data's";
+    }
+    if why == 12 {
+        return "a page, a footer or a name past the limit";
+    }
+    if why == 13 {
+        return "the file could not be read";
+    }
+    return "a value its type does not have: a time past the end of a day";
+}

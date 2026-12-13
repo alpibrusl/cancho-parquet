@@ -1,0 +1,631 @@
+edition 9;
+module parquet.meta;
+
+// The footer of a Parquet file (apache/parquet-format, parquet.thrift): its columns and where each one's bytes are in each
+// row group. Read whole and once, into three tables of ints and one of names; after that no Thrift is read again but the
+// page headers.
+//
+// A column is a leaf of the schema. One inside a group has the group's name and a dot before its own; one inside a list or
+// a map is listed, and marked repeated: its values are not one a row, so it has no cells (docs/design.md, section 3).
+
+import parquet.fault;
+import parquet.thrift;
+import std.buffer;
+import std.vec;
+
+pub res struct Meta {
+    // each column's name, one after another
+    names: buffer.Buffer,
+    // `width()` ints a column
+    columns: vec.Vec[int],
+    // `wide()` ints a column of each row group, the groups one after another
+    chunks: vec.Vec[int],
+    // each row group's rows
+    groups: vec.Vec[int],
+}
+
+// What the table of columns says of one: [0] and [1] its name in `names`, [2] its physical type (0 BOOLEAN, 1 INT32,
+// 2 INT64, 3 INT96, 4 FLOAT, 5 DOUBLE, 6 BYTE_ARRAY, 7 FIXED_LEN_BYTE_ARRAY), [3] a fixed length's bytes, [4] the
+// definition level of a value that is there, [5] 1 if it is repeated, [6] its kind, [7] and [8] the kind's own numbers.
+pub fn width() -> [] int {
+    return 9;
+}
+
+// What the table of chunks says of one: [0] its codec, [1] its values, [2] the byte of the file its first page is at,
+// [3] its bytes.
+pub fn wide() -> [] int {
+    return 4;
+}
+
+// The kinds: how a value is written as text.
+pub fn unreadable() -> [] int {
+    return 0;
+}
+
+pub fn boolean() -> [] int {
+    return 1;
+}
+
+pub fn signed() -> [] int {
+    return 2;
+}
+
+// [7] its bits
+pub fn unsigned() -> [] int {
+    return 3;
+}
+
+pub fn date() -> [] int {
+    return 4;
+}
+
+// [7] units to a second, [8] 1 if adjusted to UTC
+pub fn stamp() -> [] int {
+    return 5;
+}
+
+// [7] units to a second
+pub fn time() -> [] int {
+    return 6;
+}
+
+// [7] its scale
+pub fn decimal() -> [] int {
+    return 7;
+}
+
+pub fn floating() -> [] int {
+    return 8;
+}
+
+pub fn bytes() -> [] int {
+    return 9;
+}
+
+pub fn uuid() -> [] int {
+    return 10;
+}
+
+pub fn int96() -> [] int {
+    return 11;
+}
+
+pub fn empty[&h](heap: &!h Heap) -> [heap] Meta {
+    return Meta { names: buffer.empty(heap, 256), columns: vec.empty(heap, 64, 0), chunks: vec.empty(heap, 64, 0), groups: vec.empty(heap, 8, 0) };
+}
+
+pub fn drop[&h](heap: &!h Heap, m: Meta) -> [heap] int {
+    let Meta { names, columns, chunks, groups } = m;
+    buffer.drop(heap, names);
+    vec.drop(heap, columns);
+    vec.drop(heap, chunks);
+    return vec.drop(heap, groups);
+}
+
+pub fn count[&m](m: &m Meta) -> [] int {
+    return vec.size(m.columns) / width();
+}
+
+pub fn of[&m](m: &m Meta, column: int, what: int) -> [] int {
+    return vec.get(m.columns, column * width() + what);
+}
+
+pub fn name[&m](m: &m Meta, column: int) -> [] &m [byte] {
+    return buffer.bytes(m.names)[of(m, column, 0)..of(m, column, 1)];
+}
+
+pub fn group_count[&m](m: &m Meta) -> [] int {
+    return vec.size(m.groups);
+}
+
+pub fn rows[&m](m: &m Meta, group: int) -> [] int {
+    return vec.get(m.groups, group);
+}
+
+pub fn chunk[&m](m: &m Meta, group: int, column: int, what: int) -> [] int {
+    return vec.get(m.chunks, (group * count(m) + column) * wide() + what);
+}
+
+// The file's last eight bytes: how long the footer before them is, or minus a fault.
+pub fn footer_size[&t](tail: &t [byte], file: int) -> [] int {
+    if file < 12 || len(tail) != 8 {
+        return 0 - fault.not_parquet();
+    }
+    if int_of(tail[4]) != 'P' || int_of(tail[5]) != 'A' || int_of(tail[6]) != 'R' {
+        return 0 - fault.not_parquet();
+    }
+    if int_of(tail[7]) == 'E' {
+        return 0 - fault.encrypted();
+    }
+    if int_of(tail[7]) != '1' {
+        return 0 - fault.not_parquet();
+    }
+    let n = int_of(tail[0]) | int_of(tail[1]) << 8 | int_of(tail[2]) << 16 | int_of(tail[3]) << 24;
+    if n > file - 12 {
+        return 0 - fault.footer();
+    }
+    if n > most_footer() {
+        return 0 - fault.too_large();
+    }
+    return n;
+}
+
+// A footer past this is refused: 64 MB.
+pub fn most_footer() -> [] int {
+    return 67108864;
+}
+
+fn most_depth() -> [] int {
+    return 32;
+}
+
+// A column's name with its groups', at most.
+fn most_path() -> [] int {
+    return 4096;
+}
+
+// The logical type (a union) into e: [5] the kind, or -1 if it is one this does not know; [6] and [7] the kind's own.
+fn logical[&s, &p, &e](src: &s [byte], p: &!p [int], e: &!e [int]) -> [] int {
+    var h = thrift.field(src, p, 0);
+    while h != 0 {
+        let what = h >> 4;
+        if h & 15 != 12 {
+            return thrift.fail(p);
+        }
+        // the member's own fields: 1 and 2 are a scale and a precision, a flag and a unit, or a width and a sign
+        var one = 0;
+        var two = 0;
+        var g = thrift.field(src, p, 0);
+        while g != 0 {
+            let id = g >> 4;
+            let kind = g & 15;
+            var v = 0;
+            if kind == 1 {
+                v = 1;
+            } else if kind == 3 {
+                v = thrift.one_byte(src, p);
+            } else if kind == 5 {
+                v = thrift.number(src, p);
+            } else if kind == 12 {
+                // the unit: 1 milliseconds, 2 microseconds, 3 nanoseconds, each an empty struct
+                var u = thrift.field(src, p, 0);
+                while u != 0 {
+                    v = u >> 4;
+                    thrift.skip(src, p, u & 15, false, 0);
+                    u = thrift.field(src, p, u >> 4);
+                }
+            } else {
+                thrift.skip(src, p, kind, false, 0);
+            }
+            if id == 1 {
+                one = v;
+            } else if id == 2 {
+                two = v;
+            }
+            g = thrift.field(src, p, id);
+        }
+        var per = 0;
+        if two == 1 {
+            per = 1000;
+        } else if two == 2 {
+            per = 1000000;
+        } else if two == 3 {
+            per = 1000000000;
+        }
+        e[5] = 0 - 1;
+        if what == 1 || what == 4 || what == 12 {
+            e[5] = bytes();
+        } else if what == 5 {
+            e[5] = decimal();
+            e[6] = one;
+        } else if what == 6 {
+            e[5] = date();
+        } else if what == 7 && per != 0 {
+            e[5] = time();
+            e[6] = per;
+        } else if what == 8 && per != 0 {
+            e[5] = stamp();
+            e[6] = per;
+            e[7] = one;
+        } else if what == 10 {
+            e[5] = unsigned();
+            e[6] = one;
+            if two == 1 {
+                e[5] = signed();
+            }
+        } else if what == 11 {
+            // a column of nulls alone: as its physical type
+            e[5] = 0;
+        } else if what == 14 {
+            e[5] = uuid();
+        }
+        h = thrift.field(src, p, what);
+    }
+    return 0;
+}
+
+// The type as files before the logical types said it, into e, where no logical type was.
+fn converted[&e](e: &!e [int], what: int, scale: int) -> [] int {
+    e[5] = 0 - 1;
+    if what == 0 || what == 4 || what == 19 {
+        e[5] = bytes();
+    } else if what == 5 {
+        e[5] = decimal();
+        e[6] = scale;
+    } else if what == 6 {
+        e[5] = date();
+    } else if what == 7 || what == 8 {
+        e[5] = time();
+        e[6] = 1000;
+        if what == 8 {
+            e[6] = 1000000;
+        }
+    } else if what == 9 || what == 10 {
+        e[5] = stamp();
+        e[6] = 1000;
+        e[7] = 1;
+        if what == 10 {
+            e[6] = 1000000;
+        }
+    } else if what >= 11 && what <= 14 {
+        e[5] = unsigned();
+        e[6] = 8 << what - 11;
+    } else if what >= 15 && what <= 18 {
+        e[5] = signed();
+    }
+    return 0;
+}
+
+// The kind a value of this physical type has, from what the schema says of it; `unreadable()` if the two do not go together
+// or this does not read it.
+fn kind_of(physical: int, length: int, said: int, one: int) -> [] int {
+    if physical == 0 {
+        if said == 0 {
+            return boolean();
+        }
+    } else if physical == 1 {
+        if said == 0 {
+            return signed();
+        }
+        if said == signed() || said == date() {
+            return said;
+        }
+        if said == unsigned() && one >= 1 && one <= 32 {
+            return said;
+        }
+        if said == time() && one == 1000 {
+            return said;
+        }
+        if said == decimal() && one >= 0 && one <= 76 {
+            return said;
+        }
+    } else if physical == 2 {
+        if said == 0 {
+            return signed();
+        }
+        if said == signed() || said == stamp() || said == time() {
+            return said;
+        }
+        if said == unsigned() && one >= 1 && one <= 64 {
+            return said;
+        }
+        if said == decimal() && one >= 0 && one <= 76 {
+            return said;
+        }
+    } else if physical == 3 {
+        if said == 0 {
+            return int96();
+        }
+    } else if physical == 4 || physical == 5 {
+        if said == 0 {
+            return floating();
+        }
+    } else if physical == 6 {
+        if said == 0 || said == bytes() {
+            return bytes();
+        }
+        if said == decimal() && one >= 0 && one <= 76 {
+            return said;
+        }
+    } else if physical == 7 {
+        if said == decimal() && one >= 0 && one <= 76 && length >= 1 && length <= 32 {
+            return said;
+        }
+        if said == uuid() && length == 16 {
+            return said;
+        }
+    }
+    return unreadable();
+}
+
+// One element of the schema into e: [0] its physical type or -1, [1] its length, [2] its repetition, [3] its children, [4]
+// not used, [5] to [7] its kind as `logical` or `converted` say it. Where its name is.
+fn element[&s, &p, &e](src: &s [byte], p: &!p [int], e: &!e [int]) -> [] (int, int) {
+    e[0] = 0 - 1;
+    var i = 1;
+    while i < 8 {
+        e[i] = 0;
+        i = i + 1;
+    }
+    var from = 0;
+    var to = 0;
+    var old = 0 - 1;
+    var scale = 0;
+    var said = false;
+    var h = thrift.field(src, p, 0);
+    while h != 0 {
+        let id = h >> 4;
+        let kind = h & 15;
+        if id == 4 && kind == 8 {
+            let (a, b) = thrift.binary(src, p);
+            from = a;
+            to = b;
+        } else if id == 10 && kind == 12 {
+            logical(src, p, e);
+            said = true;
+        } else if kind == 5 && (id <= 3 || id >= 5 && id <= 7) {
+            let v = thrift.number(src, p);
+            if id == 1 {
+                e[0] = v;
+            } else if id == 2 {
+                e[1] = v;
+            } else if id == 3 {
+                e[2] = v;
+            } else if id == 5 {
+                e[3] = v;
+            } else if id == 6 {
+                old = v;
+            } else {
+                scale = v;
+            }
+        } else {
+            thrift.skip(src, p, kind, false, 0);
+        }
+        h = thrift.field(src, p, id);
+    }
+    if !said && old >= 0 {
+        converted(e, old, scale);
+    }
+    return (from, to);
+}
+
+// The schema: a list of the tree's elements, each before its children. `path` holds the names of the groups the element is
+// in, each with a dot after it.
+fn schema[&h, &s, &p](heap: &!h Heap, src: &s [byte], p: &!p [int], given: Meta) -> [heap] (Meta, int) {
+    let Meta { names, columns, chunks, groups } = given;
+    var n = names;
+    var c = columns;
+    var why = 0;
+    region r {
+        let e = alloc_slice[r](8, 0);
+        let path = alloc_slice[r](most_path(), byte_of(0));
+        // for each group open now: children still to come, its definition level, whether it repeats, its path's length
+        let open = alloc_slice[r](most_depth() * 4, 0);
+        var depth = 0;
+        // the bytes of the names so far
+        var named = 0;
+        let l = thrift.list(src, p);
+        var i = 0;
+        if l & 15 != 12 || l >> 4 == 0 {
+            why = fault.footer();
+        }
+        while why == 0 && i < l >> 4 {
+            let (from, to) = element(src, p, e);
+            if thrift.bad(p) {
+                why = fault.footer();
+            } else if i == 0 {
+                // the root: its name is nobody's
+                open[0] = e[3];
+                depth = 1;
+                if e[3] < 0 {
+                    why = fault.footer();
+                }
+            } else if depth == 0 {
+                why = fault.footer();
+            } else {
+                let top = (depth - 1) * 4;
+                open[top] = open[top] - 1;
+                var level = open[top + 1];
+                var repeated = open[top + 2];
+                let at = open[top + 3];
+                if e[2] != 0 {
+                    level = level + 1;
+                }
+                if e[2] == 2 {
+                    repeated = 1;
+                }
+                if at + to - from + 1 > most_path() {
+                    why = fault.too_large();
+                } else if e[0] < 0 {
+                    // a group
+                    copy_into(path[at..at + to - from], src[from..to]);
+                    path[at + to - from] = byte_of('.');
+                    if depth >= most_depth() || e[3] < 0 {
+                        why = fault.footer();
+                    } else {
+                        open[depth * 4] = e[3];
+                        open[depth * 4 + 1] = level;
+                        open[depth * 4 + 2] = repeated;
+                        open[depth * 4 + 3] = at + to - from + 1;
+                        depth = depth + 1;
+                    }
+                } else if e[0] > 7 || e[1] < 0 {
+                    why = fault.footer();
+                } else {
+                    n = buffer.append(heap, n, path[0..at]);
+                    n = buffer.append(heap, n, src[from..to]);
+                    c = vec.push(heap, c, named);
+                    named = named + at + to - from;
+                    c = vec.push(heap, c, named);
+                    c = vec.push(heap, c, e[0]);
+                    c = vec.push(heap, c, e[1]);
+                    c = vec.push(heap, c, level);
+                    c = vec.push(heap, c, repeated);
+                    c = vec.push(heap, c, kind_of(e[0], e[1], e[5], e[6]));
+                    c = vec.push(heap, c, e[6]);
+                    c = vec.push(heap, c, e[7]);
+                }
+            }
+            while why == 0 && depth > 0 && open[(depth - 1) * 4] == 0 {
+                depth = depth - 1;
+            }
+            i = i + 1;
+        }
+        if why == 0 && depth != 0 {
+            why = fault.footer();
+        }
+    }
+    return (Meta { names: n, columns: c, chunks: chunks, groups: groups }, why);
+}
+
+// A column of a row group into o: [0] to [3] as `wide()` says. `file` is where its bytes must end: the footer's first.
+fn one_chunk[&s, &p, &o](src: &s [byte], p: &!p [int], o: &!o [int], file: int) -> [] int {
+    var first = 0 - 1;
+    var dictionary = 0;
+    var why = 0;
+    var seen = false;
+    var h = thrift.field(src, p, 0);
+    while h != 0 {
+        let id = h >> 4;
+        if id == 1 && h & 15 == 8 {
+            // the column is in another file
+            let (a, b) = thrift.binary(src, p);
+            if b > a {
+                why = fault.elsewhere();
+            }
+        } else if id == 3 && h & 15 == 12 {
+            seen = true;
+            var g = thrift.field(src, p, 0);
+            while g != 0 {
+                let what = g >> 4;
+                let kind = g & 15;
+                if (what >= 4 && what <= 7 || what == 9 || what == 11) && (kind == 5 || kind == 6) {
+                    let v = thrift.number(src, p);
+                    if what == 4 {
+                        o[0] = v;
+                    } else if what == 5 {
+                        o[1] = v;
+                    } else if what == 7 {
+                        o[3] = v;
+                    } else if what == 9 {
+                        first = v;
+                    } else if what == 11 {
+                        dictionary = v;
+                    }
+                } else {
+                    thrift.skip(src, p, kind, false, 0);
+                }
+                g = thrift.field(src, p, what);
+            }
+        } else {
+            if id == 8 {
+                why = fault.encrypted();
+            }
+            thrift.skip(src, p, h & 15, false, 0);
+        }
+        h = thrift.field(src, p, id);
+    }
+    if why != 0 {
+        return why;
+    }
+    // some writers say a dictionary at 0, which is no place for one
+    if dictionary > 0 && dictionary < first {
+        first = dictionary;
+    }
+    if !seen || o[1] < 0 || first < 0 || first > file || o[3] < 0 || o[3] > file - first {
+        return fault.footer();
+    }
+    o[2] = first;
+    return 0;
+}
+
+fn row_groups[&h, &s, &p](heap: &!h Heap, src: &s [byte], p: &!p [int], given: Meta, file: int) -> [heap] (Meta, int) {
+    let Meta { names, columns, chunks, groups } = given;
+    var c = chunks;
+    var g = groups;
+    var wanted = 0;
+    borrow columns as &k in {
+        wanted = vec.size(k) / width();
+    }
+    var why = 0;
+    region r {
+        let o = alloc_slice[r](4, 0);
+        let l = thrift.list(src, p);
+        if l >> 4 > 0 && l & 15 != 12 {
+            why = fault.footer();
+        }
+        var i = 0;
+        while why == 0 && i < l >> 4 {
+            var rows = 0 - 1;
+            var got = 0;
+            var h = thrift.field(src, p, 0);
+            while h != 0 && why == 0 {
+                let id = h >> 4;
+                if id == 1 && h & 15 == 9 {
+                    let m = thrift.list(src, p);
+                    while why == 0 && got < m >> 4 {
+                        var k = 0;
+                        while k < 4 {
+                            o[k] = 0;
+                            k = k + 1;
+                        }
+                        why = one_chunk(src, p, o, file);
+                        k = 0;
+                        while k < 4 {
+                            c = vec.push(heap, c, o[k]);
+                            k = k + 1;
+                        }
+                        got = got + 1;
+                    }
+                } else if id == 3 && (h & 15 == 5 || h & 15 == 6) {
+                    rows = thrift.number(src, p);
+                } else {
+                    thrift.skip(src, p, h & 15, false, 0);
+                }
+                h = thrift.field(src, p, id);
+            }
+            if why == 0 && (got != wanted || rows < 0) {
+                why = fault.footer();
+            }
+            g = vec.push(heap, g, rows);
+            i = i + 1;
+        }
+    }
+    return (Meta { names: names, columns: columns, chunks: c, groups: g }, why);
+}
+
+// The footer's bytes read, and 0 or a fault. `file` is the byte of the file the footer begins at.
+// `given` is an empty one.
+pub fn read[&h, &s](heap: &!h Heap, src: &s [byte], file: int, given: Meta) -> [heap] (Meta, int) {
+    var m = given;
+    var why = 0;
+    var seen = 0;
+    region r {
+        let p = alloc_slice[r](2, 0);
+        var h = thrift.field(src, p, 0);
+        while h != 0 && why == 0 {
+            let id = h >> 4;
+            if id == 2 && h & 15 == 9 && seen == 0 {
+                let (with, w) = schema(heap, src, p, m);
+                m = with;
+                why = w;
+                seen = 1;
+            } else if id == 4 && h & 15 == 9 && seen == 1 {
+                let (with, w) = row_groups(heap, src, p, m, file);
+                m = with;
+                why = w;
+                seen = 2;
+            } else {
+                if id == 8 {
+                    why = fault.encrypted();
+                }
+                thrift.skip(src, p, h & 15, false, 0);
+            }
+            h = thrift.field(src, p, id);
+        }
+        if why == 0 && (thrift.bad(p) || seen != 2) {
+            why = fault.footer();
+        }
+    }
+    return (m, why);
+}
