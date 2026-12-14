@@ -1,7 +1,7 @@
 edition 9;
 module parquet.fault;
 
-// Why a file, or a column of it, could not be read. A caller shows `tag` to a program and `text` to a person.
+// Why a file, or a column of it, could not be read, or a cell not written. A caller shows `tag` to a program and `text` to a person.
 
 pub fn not_parquet() -> [] int {
     return 1;
@@ -59,6 +59,23 @@ pub fn value() -> [] int {
     return 14;
 }
 
+// A writer's, from here on.
+pub fn column() -> [] int {
+    return 15;
+}
+
+pub fn cell() -> [] int {
+    return 16;
+}
+
+pub fn missing() -> [] int {
+    return 17;
+}
+
+pub fn short_row() -> [] int {
+    return 18;
+}
+
 pub fn tag(why: int) -> [] &static [byte] {
     if why == 1 {
         return "parquet.not-parquet";
@@ -99,6 +116,18 @@ pub fn tag(why: int) -> [] &static [byte] {
     if why == 13 {
         return "parquet.read-failed";
     }
+    if why == 15 {
+        return "parquet.bad-column";
+    }
+    if why == 16 {
+        return "parquet.bad-cell";
+    }
+    if why == 17 {
+        return "parquet.null-cell";
+    }
+    if why == 18 {
+        return "parquet.short-row";
+    }
     return "parquet.bad-value";
 }
 
@@ -137,10 +166,22 @@ pub fn text(why: int) -> [] &static [byte] {
         return "a page's checksum is not its data's";
     }
     if why == 12 {
-        return "a page, a footer or a name past the limit";
+        return "a page, a footer, a name or a cell past the limit";
     }
     if why == 13 {
         return "the file could not be read";
+    }
+    if why == 15 {
+        return "a column cannot be added: it has no name, a name that is taken or not UTF-8, or a type this does not write, or the rows have begun";
+    }
+    if why == 16 {
+        return "a cell is not a value of its column's type";
+    }
+    if why == 17 {
+        return "a null in a column that has none";
+    }
+    if why == 18 {
+        return "the last row has not a cell for every column";
     }
     return "a value its type does not have: a time past the end of a day";
 }

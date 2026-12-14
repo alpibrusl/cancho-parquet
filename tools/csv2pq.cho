@@ -1,0 +1,462 @@
+edition 9;
+
+// csv2pq -- a CSV as a Parquet file on standard output.
+//
+//     csv2pq [--types <name=type,...>] [--codec gzip|none] <file.csv> > <file.parquet>
+//
+// The first line names the columns. One that `--types` does not name is text; a type is one of `parquet.values`', and one
+// with `!` after it, `id=int64!`, has no nulls. An empty cell is a null and "" is an empty text, as `pq2csv` writes them.
+//
+// Status 0; 1 if the file could not all be written; 2 if it was not called as above; 3 if the CSV could not be read or a
+// cell is not of its column's type, with one line on standard error that says which. After any but 0 what was written is
+// not a Parquet file, and every reader says so: its end is missing.
+
+import parquet.fault;
+import parquet.values;
+import parquet.writer;
+import std.buffer;
+import std.bytes;
+
+fn usage[&i](io: &!i Io) -> [err_write] int {
+    write_err(io, "csv2pq [--types <name=type,...>] [--codec gzip|none] <file.csv>, with the types boolean, int32, int64, double, decimal(p,s), text, bytes, date, timestamp, datetime, and a ! after one for no nulls\n");
+    return 2;
+}
+
+// The next of the --types, from `from` on: the byte after its name, the byte after its type, and where the one after it
+// begins; -1 for a name's end if it is not a name, an = and a type.
+fn spec[&t](types: &t [byte], from: int) -> [] (int, int, int) {
+    var to = from;
+    var deep = 0;
+    while to < len(types) && (deep > 0 || int_of(types[to]) != ',') {
+        if int_of(types[to]) == '(' {
+            deep = deep + 1;
+        }
+        if int_of(types[to]) == ')' {
+            deep = deep - 1;
+        }
+        to = to + 1;
+    }
+    var eq = to - 1;
+    while eq > from && int_of(types[eq]) != '=' {
+        eq = eq - 1;
+    }
+    if eq <= from {
+        eq = 0 - 1;
+    }
+    return (eq, to, to + 1);
+}
+
+// A type without its `!`.
+fn bare[&t](type: &t [byte]) -> [] &t [byte] {
+    if bytes.ends_with(type, "!") {
+        return type[0..len(type) - 1];
+    }
+    return type;
+}
+
+// The type of the column called `name`: text if the --types do not say.
+fn type_for[&t, &n](types: &t [byte], name: &n [byte]) -> [] &t [byte] {
+    var from = 0;
+    while from < len(types) {
+        let (eq, to, after) = spec(types, from);
+        if eq > 0 && bytes.equal(types[from..eq], name) {
+            return types[eq + 1..to];
+        }
+        from = after;
+    }
+    return types[0..0];
+}
+
+// Whether every one of the --types has the form and a type there is.
+fn well_formed[&t](types: &t [byte]) -> [] bool {
+    var from = 0;
+    while from < len(types) {
+        let (eq, to, after) = spec(types, from);
+        if eq < 0 {
+            return false;
+        }
+        let (kind, one, two) = values.type_of(bare(types[eq + 1..to]));
+        if kind == 0 {
+            return false;
+        }
+        from = after;
+    }
+    return true;
+}
+
+// The name in --types that no column has, or nothing.
+fn stranger[&t, &w](types: &t [byte], w: &w writer.Writer) -> [] &t [byte] {
+    var from = 0;
+    while from < len(types) {
+        let (eq, to, after) = spec(types, from);
+        var i = 0;
+        while i < writer.count(w) && !bytes.equal(writer.name(w, i), types[from..eq]) {
+            i = i + 1;
+        }
+        if i == writer.count(w) {
+            return types[from..eq];
+        }
+        from = after;
+    }
+    return types[0..0];
+}
+
+fn complain[&h, &i, &f, &n](heap: &!h Heap, io: &!i Io, tag: &static [byte], file: &f [byte], line: int, name: &n [byte], text: &static [byte]) -> [heap, err_write] int {
+    var b = buffer.append(heap, buffer.empty(heap, 256), tag);
+    b = buffer.append(heap, b, ": ");
+    b = buffer.append(heap, b, file);
+    if line > 0 {
+        b = buffer.push_nat(heap, buffer.append(heap, b, ", line "), line);
+    }
+    if len(name) > 0 {
+        b = buffer.append(heap, buffer.append(heap, b, ", column "), name);
+    }
+    b = buffer.append(heap, buffer.append(heap, b, ": "), text);
+    b = buffer.push(heap, b, byte_of('\n'));
+    borrow b as &r in {
+        write_err(io, buffer.bytes(r));
+    }
+    buffer.drop(heap, b);
+    return 3;
+}
+
+// What has been read of the CSV, besides the cells.
+struct At {
+    // 0 at a cell's first byte, 1 in one with no quotes, 2 inside quotes, 3 after a quote inside them, 4 after a \r
+    state: int,
+    // the line, and the one the cell began on
+    line: int,
+    began: int,
+    // the names are being read
+    naming: bool,
+    // a row has cells before this one
+    row: bool,
+    // 0, or the status to end with
+    status: int,
+}
+
+// A cell is whole: a column's name in the first line, a value after it.
+fn cell[&h, &i, &f, &t, &c](heap: &!h Heap, io: &!i Io, file: &f [byte], types: &t [byte], given: writer.Writer, at: At, text: &c [byte], quoted: bool) -> [heap, err_write] (writer.Writer, int) {
+    if at.naming {
+        let type = type_for(types, text);
+        var why = 0;
+        var w = given;
+        if len(type) == 0 {
+            let (with, f) = writer.column(heap, w, text, "text", true);
+            w = with;
+            why = f;
+        } else {
+            let (with, f) = writer.column(heap, w, text, bare(type), !bytes.ends_with(type, "!"));
+            w = with;
+            why = f;
+        }
+        if why != 0 {
+            return (w, complain(heap, io, fault.tag(why), file, at.began, text, fault.text(why)));
+        }
+        return (w, 0);
+    }
+    var first = false;
+    borrow given as &g in {
+        first = writer.place(g) == 0;
+    }
+    if first && at.row {
+        return (given, complain(heap, io, "csv", file, at.began, "", "a row of more cells than there are columns"));
+    }
+    var w = given;
+    var why = 0;
+    var column = 0;
+    borrow w as &g in {
+        column = writer.place(g);
+    }
+    if len(text) == 0 && !quoted {
+        let (with, f) = writer.null(heap, w);
+        w = with;
+        why = f;
+    } else {
+        let (with, f) = writer.put(heap, w, text);
+        w = with;
+        why = f;
+    }
+    var status = 0;
+    if why != 0 {
+        borrow w as &g in {
+            status = complain(heap, io, fault.tag(why), file, at.began, writer.name(g, column), fault.text(why));
+        }
+    }
+    return (w, status);
+}
+
+// A row is whole.
+fn row_end[&h, &i, &f, &t](heap: &!h Heap, io: &!i Io, file: &f [byte], types: &t [byte], given: writer.Writer, at: At) -> [heap, err_write] (writer.Writer, int) {
+    var status = 0;
+    borrow given as &g in {
+        if at.naming {
+            let name = stranger(types, g);
+            if len(name) > 0 {
+                complain(heap, io, "csv2pq", file, 0, name, "--types names a column that is not in the first line");
+                status = 2;
+            }
+        } else if writer.place(g) != 0 {
+            status = complain(heap, io, "csv", file, at.began, "", "a row of fewer cells than there are columns");
+        }
+    }
+    return (given, status);
+}
+
+// One more part of the CSV. `part` is empty at its end.
+fn read[&h, &i, &f, &t, &p](heap: &!h Heap, io: &!i Io, file: &f [byte], types: &t [byte], given: writer.Writer, held: buffer.Buffer, from: At, part: &p [byte]) -> [heap, err_write] (writer.Writer, buffer.Buffer, At) {
+    var w = given;
+    var b = held;
+    var state = from.state;
+    var line = from.line;
+    var began = from.began;
+    var naming = from.naming;
+    var row = from.row;
+    var status = from.status;
+    var i = 0;
+    var left = len(part);
+    let end = left == 0;
+    // the end of the last line, if the file has not one
+    if end && (state != 0 || row) {
+        left = 1;
+    }
+    while i < left && status == 0 {
+        var c = '\n';
+        if !end {
+            c = int_of(part[i]);
+        }
+        let now = At { state: state, line: line, began: began, naming: naming, row: row, status: 0 };
+        if state == 2 && end {
+            status = complain(heap, io, "csv", file, began, "", "a quote that is not closed");
+        } else if state == 4 && c != '\n' {
+            status = complain(heap, io, "csv", file, line, "", "a \\r with no \\n after it and no quotes around it");
+        } else if state == 2 {
+            if c == '"' {
+                state = 3;
+            } else {
+                // all the bytes up to the next quote, at once
+                var to = i + 1;
+                if c == '\n' {
+                    line = line + 1;
+                }
+                while to < len(part) && int_of(part[to]) != '"' {
+                    if int_of(part[to]) == '\n' {
+                        line = line + 1;
+                    }
+                    to = to + 1;
+                }
+                b = buffer.append(heap, b, part[i..to]);
+                i = to - 1;
+            }
+        } else if state == 3 && c == '"' {
+            b = buffer.push(heap, b, byte_of(c));
+            state = 2;
+        } else if c == ',' || c == '\n' || c == '\r' && state != 4 {
+            if state != 4 {
+                borrow b as &r in {
+                    let (with, s) = cell(heap, io, file, types, w, now, buffer.bytes(r), state == 3);
+                    w = with;
+                    status = s;
+                }
+                borrow mut b as &!r in {
+                    buffer.clear(r);
+                }
+            }
+            state = 0;
+            row = true;
+            if c == '\r' {
+                state = 4;
+            }
+            if c == '\n' && status == 0 {
+                let (with, s) = row_end(heap, io, file, types, w, now);
+                w = with;
+                status = s;
+                naming = false;
+                row = false;
+                line = line + 1;
+                began = line;
+            }
+        } else if state == 3 || c == '"' && state == 1 {
+            status = complain(heap, io, "csv", file, line, "", "a quote inside a cell that does not begin and end with one");
+        } else if c == '"' {
+            state = 2;
+        } else {
+            var to = i + 1;
+            while to < len(part) && int_of(part[to]) != ',' && int_of(part[to]) != '\n' && int_of(part[to]) != '\r' && int_of(part[to]) != '"' {
+                to = to + 1;
+            }
+            b = buffer.append(heap, b, part[i..to]);
+            i = to - 1;
+            state = 1;
+        }
+        i = i + 1;
+    }
+    return (w, b, At { state: state, line: line, began: began, naming: naming, row: row, status: status });
+}
+
+// What is made by now, written.
+fn flush[&i](io: &!i Io, given: writer.Writer) -> [io_write] writer.Writer {
+    var w = given;
+    borrow w as &r in {
+        write_bytes(io, writer.bytes(r));
+    }
+    borrow mut w as &!r in {
+        writer.taken(r);
+    }
+    return w;
+}
+
+// Whether a CSV begins with the three bytes some programs put there to say that it is UTF-8.
+fn marked[&p](part: &p [byte]) -> [] bool {
+    return len(part) >= 3 && int_of(part[0]) == 0xef && int_of(part[1]) == 0xbb && int_of(part[2]) == 0xbf;
+}
+
+fn convert[&h, &i, &f, &n, &t](heap: &!h Heap, io: &!i Io, file: &!f File, name: &n [byte], types: &t [byte], gzipped: bool) -> [heap, io_write, err_write, file_read] int {
+    var w = writer.open(heap, gzipped);
+    var b = buffer.empty(heap, 256);
+    var part = buffer.reserve(heap, buffer.empty(heap, 1), 65536);
+    var at = At { state: 0, line: 1, began: 1, naming: true, row: false, status: 0 };
+    var place = 0;
+    var going = true;
+    while going {
+        borrow mut part as &!p in {
+            buffer.clear(p);
+            match file_pread(file, place, buffer.room(p)) {
+                Read::Got(n) => {
+                    buffer.filled(p, n);
+                    place = place + n;
+                    going = n > 0;
+                }
+                Read::End => {
+                    going = false;
+                }
+                Read::Failed(e) => {
+                    going = false;
+                    at = At { state: 0, line: 0, began: 0, naming: false, row: false, status: complain(heap, io, "parquet.read-failed", name, 0, "", "the file could not be read") };
+                }
+            }
+        }
+        if at.status == 0 {
+            borrow part as &p in {
+                var from = 0;
+                if at.naming && place == buffer.size(p) && marked(buffer.bytes(p)) {
+                    from = 3;
+                }
+                let (with, rest, then) = read(heap, io, name, types, w, b, at, buffer.bytes(p)[from..buffer.size(p)]);
+                w = with;
+                b = rest;
+                at = then;
+            }
+            w = flush(io, w);
+        }
+        going = going && at.status == 0;
+    }
+    var status = at.status;
+    if status == 0 && at.naming {
+        status = complain(heap, io, "csv", name, 0, "", "no first line with the columns' names");
+    }
+    if status == 0 {
+        let (with, why) = writer.finish(heap, w);
+        w = with;
+        if why != 0 {
+            status = complain(heap, io, fault.tag(why), name, 0, "", fault.text(why));
+        } else {
+            w = flush(io, w);
+        }
+    }
+    buffer.drop(heap, part);
+    buffer.drop(heap, b);
+    writer.drop(heap, w);
+    return status;
+}
+
+// Whether two dots are together in the path: a program that opens such a path is stopped, without a word.
+fn dotted[&p](path: &p [byte]) -> [] bool {
+    return bytes.find(path, "..") >= 0;
+}
+
+fn run[&h, &i, &g, &f](heap: &!h Heap, io: &!i Io, args: &g Args, fs: &f Fs("")) -> [heap, io_write, err_write, args, fs_read(""), file_read] int {
+    var types = 0;
+    var codec = 0;
+    var a = 1;
+    while a + 1 < arg_count(args) && bytes.starts_with(arg(args, a), "--") {
+        if types == 0 && bytes.equal(arg(args, a), "--types") {
+            types = a + 1;
+        } else if codec == 0 && bytes.equal(arg(args, a), "--codec") {
+            codec = a + 1;
+        } else {
+            return usage(io);
+        }
+        a = a + 2;
+    }
+    if a != arg_count(args) - 1 || bytes.starts_with(arg(args, a), "--") {
+        return usage(io);
+    }
+    if types > 0 && (len(arg(args, types)) == 0 || !well_formed(arg(args, types))) {
+        return usage(io);
+    }
+    if codec > 0 && !bytes.equal(arg(args, codec), "gzip") && !bytes.equal(arg(args, codec), "none") {
+        return usage(io);
+    }
+    let gzipped = codec == 0 || bytes.equal(arg(args, codec), "gzip");
+    let name = arg(args, a);
+    if dotted(name) {
+        write_err(io, "csv2pq: a path with two dots together is not opened; name the file without them\n");
+        return 2;
+    }
+    var status = 3;
+    match open_read(fs, name) {
+        Opened::Failed(e) => {
+            complain(heap, io, "parquet.read-failed", name, 0, "", "the file could not be read");
+        }
+        Opened::Ok(opened) => {
+            var file = opened;
+            borrow mut file as &!h2 in {
+                if types > 0 {
+                    status = convert(heap, io, h2, name, arg(args, types), gzipped);
+                } else {
+                    status = convert(heap, io, h2, name, "", gzipped);
+                }
+            }
+            file_close(file);
+        }
+    }
+    match flush_out(io) {
+        Done::Ok(n) => {
+        }
+        Done::Failed(e) => {
+            write_err(io, "csv2pq: the file could not all be written\n");
+            if status == 0 {
+                status = 1;
+            }
+        }
+    }
+    return status;
+}
+
+fn main(world: World) -> [] int {
+    let Split { io, ffi, fs, heap, args, net, clock, signals, exec, tty } = split(world);
+    release(ffi);
+    release(net);
+    release(clock);
+    release(signals);
+    release(exec);
+    release(tty);
+    var o = io;
+    var h = heap;
+    var status = 3;
+    borrow mut o as &!i in {
+        borrow mut h as &!hh in {
+            borrow args as &g in {
+                borrow fs as &f in {
+                    status = run(hh, i, g, f);
+                }
+            }
+        }
+    }
+    release(o);
+    release(h);
+    release(args);
+    release(fs);
+    return status;
+}

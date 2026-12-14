@@ -1,0 +1,58 @@
+edition 9;
+module parquet.emit;
+
+// Thrift's compact protocol, written: what `parquet.thrift` reads. Each call appends to a buffer. A struct is its fields in
+// the order of their ids, each with the id of the one before it, and then `stop`.
+
+import std.buffer;
+
+pub fn varint[&h](heap: &!h Heap, b: buffer.Buffer, v: int) -> [heap] buffer.Buffer {
+    var out = b;
+    var rest = v;
+    // a negative one is 64 bits with the top one set
+    while rest < 0 || rest > 127 {
+        out = buffer.push(heap, out, byte_of(rest & 127 | 128));
+        rest = rest >> 7 & 0x01ffffffffffffff;
+    }
+    return buffer.push(heap, out, byte_of(rest));
+}
+
+// An i32 or an i64: small ones are few bytes, below zero too.
+pub fn zigzag[&h](heap: &!h Heap, b: buffer.Buffer, v: int) -> [heap] buffer.Buffer {
+    return varint(heap, b, v << 1 ^ v >> 63);
+}
+
+// The head of field `id`, after `last`: 1 true, 2 false, 3 i8, 5 i32, 6 i64, 8 binary, 9 list, 12 struct.
+pub fn field[&h](heap: &!h Heap, b: buffer.Buffer, last: int, id: int, kind: int) -> [heap] buffer.Buffer {
+    return buffer.push(heap, b, byte_of(id - last << 4 | kind));
+}
+
+pub fn i32[&h](heap: &!h Heap, b: buffer.Buffer, last: int, id: int, v: int) -> [heap] buffer.Buffer {
+    return zigzag(heap, field(heap, b, last, id, 5), v);
+}
+
+pub fn i64[&h](heap: &!h Heap, b: buffer.Buffer, last: int, id: int, v: int) -> [heap] buffer.Buffer {
+    return zigzag(heap, field(heap, b, last, id, 6), v);
+}
+
+// Bytes in a list, which have no head of their own.
+pub fn bare[&h, &t](heap: &!h Heap, b: buffer.Buffer, text: &t [byte]) -> [heap] buffer.Buffer {
+    return buffer.append(heap, varint(heap, b, len(text)), text);
+}
+
+pub fn binary[&h, &t](heap: &!h Heap, b: buffer.Buffer, last: int, id: int, text: &t [byte]) -> [heap] buffer.Buffer {
+    return bare(heap, field(heap, b, last, id, 8), text);
+}
+
+// A list's head; its `n` elements of type `kind` follow.
+pub fn list[&h](heap: &!h Heap, b: buffer.Buffer, last: int, id: int, n: int, kind: int) -> [heap] buffer.Buffer {
+    let out = field(heap, b, last, id, 9);
+    if n < 15 {
+        return buffer.push(heap, out, byte_of(n << 4 | kind));
+    }
+    return varint(heap, buffer.push(heap, out, byte_of(240 | kind)), n);
+}
+
+pub fn stop[&h](heap: &!h Heap, b: buffer.Buffer) -> [heap] buffer.Buffer {
+    return buffer.push(heap, b, byte_of(0));
+}

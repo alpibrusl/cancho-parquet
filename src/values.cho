@@ -1,0 +1,386 @@
+edition 9;
+module parquet.values;
+
+// Text as the value of a column, to be written: what `parquet.text` writes, read back, and refused if it is not exactly a
+// value of the type. Nothing is rounded, cut or guessed.
+//
+// A type has a name, `decimal(12,2)`, and three ints: its kind (`parquet.meta`'s) and the kind's own two.
+
+import parquet.meta;
+import std.bytes;
+import std.json;
+import std.utf8;
+
+// The type of this name, or a kind of 0. `boolean`, `int32` and `int64` [bits], `double`, `decimal(p,s)` [scale, precision],
+// `text` [1] and `bytes` [0], `date`, `timestamp` [units to a second, 1] and `datetime` [the same, 0].
+pub fn type_of[&n](name: &n [byte]) -> [] (int, int, int) {
+    if bytes.equal(name, "boolean") {
+        return (meta.boolean(), 0, 0);
+    }
+    if bytes.equal(name, "int32") {
+        return (meta.signed(), 32, 0);
+    }
+    if bytes.equal(name, "int64") {
+        return (meta.signed(), 64, 0);
+    }
+    if bytes.equal(name, "double") {
+        return (meta.floating(), 0, 0);
+    }
+    if bytes.equal(name, "text") {
+        return (meta.bytes(), 1, 0);
+    }
+    if bytes.equal(name, "bytes") {
+        return (meta.bytes(), 0, 0);
+    }
+    if bytes.equal(name, "date") {
+        return (meta.date(), 0, 0);
+    }
+    if bytes.equal(name, "timestamp") {
+        return (meta.stamp(), 1000000, 1);
+    }
+    if bytes.equal(name, "datetime") {
+        return (meta.stamp(), 1000000, 0);
+    }
+    if !bytes.starts_with(name, "decimal(") || !bytes.ends_with(name, ")") {
+        return (0, 0, 0);
+    }
+    let inside = name[8..len(name) - 1];
+    let comma = bytes.find(inside, ",");
+    if comma < 1 || comma > 2 || len(inside) - comma - 1 < 1 || len(inside) - comma - 1 > 2 {
+        return (0, 0, 0);
+    }
+    let precision = digits(inside, 0, comma);
+    let scale = digits(inside, comma + 1, len(inside));
+    // as many digits as 64 bits hold
+    if precision < 1 || precision > 18 || scale < 0 || scale > precision {
+        return (0, 0, 0);
+    }
+    return (meta.decimal(), scale, precision);
+}
+
+// Parquet's physical type of a column: 0 BOOLEAN, 1 INT32, 2 INT64, 5 DOUBLE, 6 BYTE_ARRAY.
+pub fn physical(kind: int, one: int) -> [] int {
+    if kind == meta.boolean() {
+        return 0;
+    }
+    if kind == meta.date() || kind == meta.signed() && one == 32 {
+        return 1;
+    }
+    if kind == meta.floating() {
+        return 5;
+    }
+    if kind == meta.bytes() {
+        return 6;
+    }
+    return 2;
+}
+
+// The number src[from..to] spells, all of it digits and at most 18 of them, or -1.
+fn digits[&s](src: &s [byte], from: int, to: int) -> [] int {
+    if from >= to || to > len(src) || to - from > 18 {
+        return 0 - 1;
+    }
+    var v = 0;
+    var i = from;
+    while i < to {
+        if !bytes.is_digit(int_of(src[i])) {
+            return 0 - 1;
+        }
+        v = v * 10 + int_of(src[i]) - '0';
+        i = i + 1;
+    }
+    return v;
+}
+
+// The value of a cell of any type but text and bytes, and whether it is one: a boolean's 0 or 1, a double's bits, the
+// number itself of the others.
+pub fn number[&c](cell: &c [byte], kind: int, one: int, two: int) -> [] (int, bool) {
+    if kind == meta.boolean() {
+        if bytes.equal(cell, "true") {
+            return (1, true);
+        }
+        return (0, bytes.equal(cell, "false"));
+    }
+    if kind == meta.signed() {
+        let (v, good) = integer(cell);
+        if one == 32 && (v > 2147483647 || v < 0 - 2147483648) {
+            return (0, false);
+        }
+        return (v, good);
+    }
+    if kind == meta.decimal() {
+        return decimal(cell, one, two);
+    }
+    if kind == meta.date() {
+        return date(cell);
+    }
+    if kind == meta.stamp() {
+        return stamp(cell, two == 1);
+    }
+    return double(cell);
+}
+
+// Whether bytes are a text's: valid UTF-8.
+pub fn is_text[&c](cell: &c [byte]) -> [] bool {
+    return utf8.is_valid(cell);
+}
+
+fn integer[&c](cell: &c [byte]) -> [] (int, bool) {
+    var i = 0;
+    let minus = len(cell) > 0 && int_of(cell[0]) == '-';
+    if minus {
+        i = 1;
+    }
+    if i == len(cell) {
+        return (0, false);
+    }
+    // summed below zero, where 64 bits reach one further
+    let least = 0 - 9223372036854775807 - 1;
+    var v = 0;
+    while i < len(cell) {
+        let c = int_of(cell[i]);
+        if !bytes.is_digit(c) || v < least / 10 {
+            return (0, false);
+        }
+        v = v * 10;
+        if v < least + (c - '0') {
+            return (0, false);
+        }
+        v = v - (c - '0');
+        i = i + 1;
+    }
+    if minus {
+        return (v, true);
+    }
+    if v == least {
+        return (0, false);
+    }
+    return (0 - v, true);
+}
+
+// Digits past the scale are refused unless they are zeros.
+fn decimal[&c](cell: &c [byte], scale: int, precision: int) -> [] (int, bool) {
+    var i = 0;
+    let minus = len(cell) > 0 && int_of(cell[0]) == '-';
+    if minus {
+        i = 1;
+    }
+    var most = 1;
+    var p = 0;
+    while p < precision {
+        most = most * 10;
+        p = p + 1;
+    }
+    var v = 0;
+    var before = 0;
+    // how many digits there were after the point, or -1 before it
+    var after = 0 - 1;
+    while i < len(cell) {
+        let c = int_of(cell[i]);
+        if c == '.' {
+            if before == 0 || after >= 0 {
+                return (0, false);
+            }
+            after = 0;
+        } else {
+            if !bytes.is_digit(c) {
+                return (0, false);
+            }
+            if after >= scale {
+                if c != '0' {
+                    return (0, false);
+                }
+            } else {
+                if v >= most / 10 {
+                    return (0, false);
+                }
+                v = v * 10 + c - '0';
+            }
+            if after >= 0 {
+                after = after + 1;
+            } else {
+                before = before + 1;
+            }
+        }
+        i = i + 1;
+    }
+    if before == 0 || after == 0 {
+        return (0, false);
+    }
+    if after < 0 {
+        after = 0;
+    }
+    while after < scale {
+        if v >= most / 10 {
+            return (0, false);
+        }
+        v = v * 10;
+        after = after + 1;
+    }
+    if minus {
+        return (0 - v, true);
+    }
+    return (v, true);
+}
+
+fn leap(y: int) -> [] bool {
+    return y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+}
+
+// YYYY-MM-DD of the years 1 to 9999, as days since 1970-01-01 (Hinnant's days_from_civil).
+fn date[&c](cell: &c [byte]) -> [] (int, bool) {
+    if len(cell) != 10 || int_of(cell[4]) != '-' || int_of(cell[7]) != '-' {
+        return (0, false);
+    }
+    let y = digits(cell, 0, 4);
+    let m = digits(cell, 5, 7);
+    let d = digits(cell, 8, 10);
+    if y < 1 || m < 1 || m > 12 || d < 1 {
+        return (0, false);
+    }
+    var most = 31;
+    if m == 4 || m == 6 || m == 9 || m == 11 {
+        most = 30;
+    }
+    if m == 2 {
+        most = 28;
+        if leap(y) {
+            most = 29;
+        }
+    }
+    if d > most {
+        return (0, false);
+    }
+    var year = y;
+    var month = m - 3;
+    if m <= 2 {
+        year = y - 1;
+        month = m + 9;
+    }
+    let era = year / 400;
+    let yoe = year - era * 400;
+    let doy = (153 * month + 2) / 5 + d - 1;
+    return (era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468, true);
+}
+
+// A date, a T or a space, hh:mm:ss, and if there is a fraction a point and its digits, those past the sixth zeros. An
+// instant ends in Z or an offset, `+02:00`; a time with no zone may not. Microseconds since 1970-01-01T00:00:00.
+fn stamp[&c](cell: &c [byte], instant: bool) -> [] (int, bool) {
+    if len(cell) < 19 || int_of(cell[13]) != ':' || int_of(cell[16]) != ':' {
+        return (0, false);
+    }
+    if int_of(cell[10]) != 'T' && int_of(cell[10]) != ' ' {
+        return (0, false);
+    }
+    let (days, good) = date(cell[0..10]);
+    let h = digits(cell, 11, 13);
+    let m = digits(cell, 14, 16);
+    let s = digits(cell, 17, 19);
+    if !good || h < 0 || h > 23 || m < 0 || m > 59 || s < 0 || s > 59 {
+        return (0, false);
+    }
+    var at = 19;
+    var part = 0;
+    var unit = 1000000;
+    if at < len(cell) && int_of(cell[at]) == '.' {
+        at = at + 1;
+        while at < len(cell) && bytes.is_digit(int_of(cell[at])) {
+            let d = int_of(cell[at]) - '0';
+            if unit == 1 && d != 0 {
+                return (0, false);
+            }
+            if unit > 1 {
+                unit = unit / 10;
+                part = part + d * unit;
+            }
+            at = at + 1;
+        }
+        if at == 20 {
+            return (0, false);
+        }
+    }
+    var ahead = 0;
+    if instant {
+        let left = len(cell) - at;
+        if left == 6 && int_of(cell[at + 3]) == ':' {
+            let oh = digits(cell, at + 1, at + 3);
+            let om = digits(cell, at + 4, at + 6);
+            if oh < 0 || oh > 23 || om < 0 || om > 59 {
+                return (0, false);
+            }
+            ahead = (oh * 60 + om) * 60;
+            if int_of(cell[at]) == '-' {
+                ahead = 0 - ahead;
+            } else if int_of(cell[at]) != '+' {
+                return (0, false);
+            }
+        } else if left != 1 || int_of(cell[at]) != 'Z' {
+            return (0, false);
+        }
+    } else if at != len(cell) {
+        return (0, false);
+    }
+    return ((days * 86400 + h * 3600 + m * 60 + s - ahead) * 1000000 + part, true);
+}
+
+// Where the digits from `at` on end.
+fn past_digits[&c](cell: &c [byte], at: int) -> [] int {
+    var i = at;
+    while i < len(cell) && bytes.is_digit(int_of(cell[i])) {
+        i = i + 1;
+    }
+    return i;
+}
+
+// A double's bits: the one nearest to the decimal. One too large for a double is refused; NaN, inf and -inf are themselves.
+fn double[&c](cell: &c [byte]) -> [] (int, bool) {
+    if bytes.equal(cell, "NaN") {
+        return (0x7ff8000000000000, true);
+    }
+    if bytes.equal(cell, "inf") {
+        return (0x7ff0000000000000, true);
+    }
+    if bytes.equal(cell, "-inf") {
+        return (bits_of(0.0 - 1.0 / 0.0), true);
+    }
+    var i = 0;
+    if len(cell) > 0 && int_of(cell[0]) == '-' {
+        i = 1;
+    }
+    var end = past_digits(cell, i);
+    if end == i {
+        return (0, false);
+    }
+    if end < len(cell) && int_of(cell[end]) == '.' {
+        i = end + 1;
+        end = past_digits(cell, i);
+        if end == i {
+            return (0, false);
+        }
+    }
+    if end < len(cell) && (int_of(cell[end]) == 'e' || int_of(cell[end]) == 'E') {
+        i = end + 1;
+        if i < len(cell) && (int_of(cell[i]) == '-' || int_of(cell[i]) == '+') {
+            i = i + 1;
+        }
+        end = past_digits(cell, i);
+        if end == i {
+            return (0, false);
+        }
+    }
+    if end != len(cell) {
+        return (0, false);
+    }
+    var x = 0.0;
+    region r {
+        // std.json's own number, which is the decimal the cell spells: a tape of one node, its kind, its start and its end
+        let node = alloc_slice[r](3, 0);
+        node[0] = 3;
+        node[2] = len(cell);
+        x = json.to_float(cell, node, 0);
+    }
+    if x > 1.7976931348623157e308 || x < 0.0 - 1.7976931348623157e308 {
+        return (0, false);
+    }
+    return (bits_of(x), true);
+}

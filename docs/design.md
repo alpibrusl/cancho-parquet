@@ -1,8 +1,8 @@
-# The reader's design
+# The design
 
 ## 1. The modules
 
-Each imports only the ones above it, and all but the last two are pure: bytes in, values out, no capability.
+Each imports only the ones above it, and all but `column` and `reader` are pure: bytes in, values out, no capability.
 
 | module | what it does |
 |---|---|
@@ -14,6 +14,9 @@ Each imports only the ones above it, and all but the last two are pure: bytes in
 | `parquet.meta` | the footer as three tables of ints and one of names |
 | `parquet.column` | one column, a page at a time, from an open file |
 | `parquet.reader` | several columns as rows, 1,024 at a time |
+| `parquet.values` | text as a value of a type, or refused: `parquet.text` the other way |
+| `parquet.emit` | Thrift's compact protocol, written |
+| `parquet.writer` | rows as a file's bytes (section 5) |
 
 `column` and `reader` borrow a file that is open and read it where the footer says (`file_read`); they cannot open one.
 gzip is `std.flate`, CRC-32 is `std.crc`.
@@ -61,3 +64,27 @@ A refusal about a column stops only a read that asks for that column.
   is adjusted to UTC. An INT96 has no such mark in the format, so it has no `Z`.
 - Bytes with no type of their own are written as they are, as old writers leave text unmarked.
 - A null struct's members are nulls, as a null member is: CSV has no way to tell them apart.
+
+## 5. The writer
+
+- **It writes the simplest form the format has.** A reader must take what any writer does; a writer chooses. Version 1 pages,
+  plain values, run-length levels, gzip or nothing: every reader there is has read these since the format began. Dictionaries,
+  Snappy and statistics make a file smaller or a query faster and change no value, so they can come later without a caller
+  noticing.
+- **It gives bytes and writes nothing.** `bytes` is what is to be written by now, and `taken` says it was. So the module needs no
+  capability but the heap, and the same code fills a file, a socket or a test.
+- **A cell is text, as it is for the reader, and is judged when it is given**, not when its page is made: the caller still knows
+  the row. One that is refused was not added.
+- **Nothing is rounded.** Digits past a decimal's scale or a time's microsecond are refused unless they are zeros, a number
+  past its type's range is refused, and a double is the one nearest to its decimal, refused if that is infinite.
+- **Memory has a bound.** A row group is written once its cells, and 8 bytes for each, are 64 MB; a cell is at most 64 MB. The
+  rows are held as plain values, one row after another, and gathered a column at a time. The buffers double as they grow, so
+  a process takes about 200 MB for a big file, and more only for a row that is long by itself.
+- **The file has no footer until `finish`.** A program that stops half way has written something no reader accepts.
+- A page is at most 1 MB of values unless one value is longer. A null and a boolean count as a byte, which bounds a page's rows
+  at a million.
+- An instant has the old annotation too (`TIMESTAMP_MICROS`), for old readers; a time with no zone has only the new one,
+  because the old says it is an instant.
+
+What a writer's caller can be told: `parquet.bad-column`, `parquet.bad-cell`, `parquet.null-cell`, `parquet.short-row` and
+`parquet.too-large` (`src/fault.cho`).
