@@ -10,21 +10,25 @@ never touches
     signals
     other programs
     foreign code
-provably pure (99 of 168)
+provably pure (114 of 189)
     abs
     addable
+    alike
     bare
     base
     bit_length
     bit_length_of
+    bits
     boolean
     bytes
     bytes
     bytes
     cell
     chunk_size
+    codec_of
     column
     compare
+    count
     count
     crc32_finish
     crc32_of
@@ -38,17 +42,22 @@ provably pure (99 of 168)
     digits
     dotted
     double
+    eight_same
     ends_with
     equal
     exact_pow10
     find
     floating
+    found
+    four
     get$int
+    hash
     hash3
     in_range
     integer
     is_digit
     is_digit
+    is_it
     is_tail
     is_text
     is_valid
@@ -61,17 +70,22 @@ provably pure (99 of 168)
     marked
     min
     missing
+    most
     most_cell
     most_group
     most_page
+    most_tries
     name
     number
     order_of
     past_digits
     physical
+    picks
     place
+    plain
     pow2
     reversed
+    same
     second_range
     short_row
     signed
@@ -109,4 +123,5 @@ provably pure (99 of 168)
     w_size
     well_formed
     wide
+    width
     width_of

@@ -1,51 +1,66 @@
 {
-  "store": "../parquet.emit",
+  "store": "../parquet.dictionary",
   "lock": {
     "entries": {
-      "bare": {
-        "sig_id": "e1f3f641efdf33a20d154941a643f8d2fc71c02339331836af2981b927ee7332",
-        "stage_id": "31cc95e5adbd199d8f9c04bf949e67b7be17046dd6a02deb3ae1d6e1b3b56ecf",
-        "source_hash": "3adb9cea34edfed5fedbc427bf24b6455eb2bfe0b8b58e2e9b813b7f2f2bfbda"
+      "bits": {
+        "sig_id": "d6c2d14ed87786ee1b5031f139c584f850ae0828f965269cccdb8c14dac3e3d2",
+        "stage_id": "ffb482f06b6d9913cd52d02d4983a66b932ad7c490991973d4e63c50908ac1dc",
+        "source_hash": "c8acba0c45c17413a1faf59aebb74854dc30bb4658ec74db70e97cce206eac1e"
       },
-      "binary": {
-        "sig_id": "773c0b2e00d3d11f01181629150d5062168eea80b754373300a13a7c3d4e32cc",
-        "stage_id": "5cd873aff9b06e8281c301e6764acc91ac3ff67ef5125ebc25cd93e3ea6e5b00",
-        "source_hash": "3adb9cea34edfed5fedbc427bf24b6455eb2bfe0b8b58e2e9b813b7f2f2bfbda"
+      "count": {
+        "sig_id": "f6ede921637f25c33923a261ea2d132777e5c45a89ec71867e83543af1e2404c",
+        "stage_id": "b3871748139faba231f5a6cb9896a31224927750664551b12f558bc120095652",
+        "source_hash": "c8acba0c45c17413a1faf59aebb74854dc30bb4658ec74db70e97cce206eac1e"
       },
-      "field": {
-        "sig_id": "8c48557f1c0430aca643978de8556375288cf353e9c001c16fff5b10a4f604c4",
-        "stage_id": "def3e53efdf10e607bb7dca0438163452234ac5b3f7487e76c96a715843dfa48",
-        "source_hash": "3adb9cea34edfed5fedbc427bf24b6455eb2bfe0b8b58e2e9b813b7f2f2bfbda"
+      "drop": {
+        "sig_id": "4b2f4bb8f85b9f6fd15d372e086be6b20023d60d7cab90773f250d1730944d50",
+        "stage_id": "79dd1245d6814e0170ca99c1b9d8782de15961b7e490c3150ee3c92b453a8d69",
+        "source_hash": "c8acba0c45c17413a1faf59aebb74854dc30bb4658ec74db70e97cce206eac1e"
       },
-      "i32": {
-        "sig_id": "d9ca77952baa42f19730874fb577bf31ff294c9772ba7cc4806e77ed90fa859d",
-        "stage_id": "da5061e79fba95ca0aa61fd7f593d910e4d2e37d30a05254e24cf3b29554bac1",
-        "source_hash": "3adb9cea34edfed5fedbc427bf24b6455eb2bfe0b8b58e2e9b813b7f2f2bfbda"
+      "found": {
+        "sig_id": "1b85ff9aeb4d75667a64e226405c99a7cea7da0543fc294b0186a9d7fe6dde10",
+        "stage_id": "18895648189a2e76ca080de73d77c51c43c816241789a98c89789e174c053242",
+        "source_hash": "c8acba0c45c17413a1faf59aebb74854dc30bb4658ec74db70e97cce206eac1e"
       },
-      "i64": {
-        "sig_id": "541c2e94545f3ea79cb78072ecd0bf79d808783c671d1fd82e15d259cd9e2f9d",
-        "stage_id": "aefe38d758bd0c18cac4b55884c558c2073cf8c64e035f9b47054a4fa57d6fc5",
-        "source_hash": "3adb9cea34edfed5fedbc427bf24b6455eb2bfe0b8b58e2e9b813b7f2f2bfbda"
+      "hash": {
+        "sig_id": "deaee024209dcc44d1a532488d8b029e5f1c3404b8d26a05e9a839e4a309c36b",
+        "stage_id": "780036c9ac120f2a2db08a2376fda430d1b10df3eec9daee9bf8535e201d363d",
+        "source_hash": "c8acba0c45c17413a1faf59aebb74854dc30bb4658ec74db70e97cce206eac1e"
       },
-      "list": {
-        "sig_id": "e9471dbe5d73c528c9d4a967dbeac283af412d116170055a35b726894b0b5bc1",
-        "stage_id": "2252aff93cd83faff1ddcd0cb98968e315f3c3874371eb40f999085f2eb77f35",
-        "source_hash": "3adb9cea34edfed5fedbc427bf24b6455eb2bfe0b8b58e2e9b813b7f2f2bfbda"
+      "is_it": {
+        "sig_id": "a78d979ea9ee601ddbce24a88436052fac842889899eeccea69dc21032ceb878",
+        "stage_id": "3913486c441c087489ffe2378ea6c8957e75e9d6da43cf31898a71ed38315c0d",
+        "source_hash": "c8acba0c45c17413a1faf59aebb74854dc30bb4658ec74db70e97cce206eac1e"
       },
-      "stop": {
-        "sig_id": "4712ebcfd27ed03a088d4176da22e24bae95a0d263fee1aeee1922fe3c2690ed",
-        "stage_id": "8646a969e4e55cd7aad5630ea008b4432fc8884f24e0fb62bc0e171862978cba",
-        "source_hash": "3adb9cea34edfed5fedbc427bf24b6455eb2bfe0b8b58e2e9b813b7f2f2bfbda"
+      "most": {
+        "sig_id": "5498051050bde1abfce6378eefe0e5bdb1b1c59cdfe21b6386fe5b388fe94f2b",
+        "stage_id": "ad5b887619f5cae29c830e8140737863f4c5049554cef70f36025932ee225acf",
+        "source_hash": "c8acba0c45c17413a1faf59aebb74854dc30bb4658ec74db70e97cce206eac1e"
       },
-      "varint": {
-        "sig_id": "15914c3b4ea890db1030d07b7a41d6b1ab41958850abd082cb0d2238e6519216",
-        "stage_id": "cc9c97ea1a69857b983f2c78128dff1b35c1a4e1ad7598099692c74d793c3c19",
-        "source_hash": "3adb9cea34edfed5fedbc427bf24b6455eb2bfe0b8b58e2e9b813b7f2f2bfbda"
+      "most_tries": {
+        "sig_id": "2e6d67540bf4c14d3babed37fd35c621ceac7f61d5e2b5744adcad5e3ad276cd",
+        "stage_id": "6b96b0e4610084e18ec9f26e1b182c3cc1e80ef23f0bbf3a7cc9b31856a9015c",
+        "source_hash": "c8acba0c45c17413a1faf59aebb74854dc30bb4658ec74db70e97cce206eac1e"
       },
-      "zigzag": {
-        "sig_id": "e56115665563774056e4620069bd95718a6fbfbcc971201ad46cd88e8f093845",
-        "stage_id": "4ded895a8db40c70fdf7a6bc741252e0aec58d30c549d0ea5c313f6a897d92f7",
-        "source_hash": "3adb9cea34edfed5fedbc427bf24b6455eb2bfe0b8b58e2e9b813b7f2f2bfbda"
+      "of": {
+        "sig_id": "39954b9a0ab56d34b98affe53bc18b305dd5f740441bcc7b226f771c2b1d8fb6",
+        "stage_id": "41fb4554652780df1a45195f5b4727b44c5f521f8582e3e3e2d12d3892094e91",
+        "source_hash": "c8acba0c45c17413a1faf59aebb74854dc30bb4658ec74db70e97cce206eac1e"
+      },
+      "picks": {
+        "sig_id": "643d3570f6a5da76d0cb6fb4afe9d5a75c1009f2490717d24208d3fdb406d7bb",
+        "stage_id": "6230381b96fdb6b123ed4370b160406d9ae0e19d7dbd798ded2de9be70e44984",
+        "source_hash": "c8acba0c45c17413a1faf59aebb74854dc30bb4658ec74db70e97cce206eac1e"
+      },
+      "plain": {
+        "sig_id": "14bf13f9f100e7b0f93474388ef0b1b1ee7b2fdacc9db25c6e9f1e618ce4f8d1",
+        "stage_id": "3b210434089dab1a613a0bdea207d88c81fa602ae5e91ecd0c888a85d71a96a2",
+        "source_hash": "c8acba0c45c17413a1faf59aebb74854dc30bb4658ec74db70e97cce206eac1e"
+      },
+      "width": {
+        "sig_id": "c86d1da3a16dde2b7e7c26baa6e601bec54493a5465ce8637863006bedd1d21a",
+        "stage_id": "97816700b8f80128eb1127746d7b236949846a864a22166dea32b76152524e32",
+        "source_hash": "c8acba0c45c17413a1faf59aebb74854dc30bb4658ec74db70e97cce206eac1e"
       }
     }
   }

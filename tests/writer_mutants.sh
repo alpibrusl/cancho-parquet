@@ -37,6 +37,7 @@ while IFS="$tab" read -r file old new; do
         continue
     fi
     if ! (cd "$d/m" && "$CANCHO" test tests/writer_test.cho src/*.cho --std) > "$d/log" 2>&1; then by=writer_test
+    elif ! (cd "$d/m" && "$CANCHO" test tests/smaller_test.cho src/*.cho --std) > "$d/log" 2>&1; then by=smaller_test
     elif ! sh tests/csv2pq.sh "$d/m/csv2pq" build/pq2csv > "$d/log" 2>&1; then by=csv2pq.sh
     elif ! "$PYTHON" tests/written.py "$d/m/csv2pq" build/pq2csv > "$d/log" 2>&1; then by=written.py
     else by=; fi
@@ -68,7 +69,7 @@ src/writer.cho	b = levels(heap, b, ends, width, first * width + i, n, nulls);	b 
 src/writer.cho	nulls = nulls + (ends[at] & 1);	nulls = 0;
 src/writer.cho	going = weight + ends[one] / 2	going = ends[one] / 2
 src/writer.cho	places = vec.push(heap, places, before + start);	places = vec.push(heap, places, start);
-src/writer.cho	return (made, head + len(raw));	return (made, len(raw));
+src/writer.cho	return (buffer.append(heap, with, raw), size + len(raw));	return (buffer.append(heap, with, raw), len(raw));
 src/writer.cho	full = mark / 2 + 8 * vec.size(m) >= most_group();	full = false;
 src/writer.cho	m.used = 0;	m.used = m.used;
 src/writer.cho	if vec.get(c, at + 5) == 0 {	if false {
@@ -82,6 +83,54 @@ src/writer.cho	rows = rows + vec.get(w.groups, g);	rows = vec.get(w.groups, g);
 src/writer.cho	if w.finished || kind == 0 || vec.size(w.ends) > 0	if w.finished || kind == 0
 src/writer.cho	if bytes.equal(name(w, i), called) {	if false {
 src/writer.cho	} else if g.next != 0 {	} else if false {
+src/writer.cho	return (made, head + len(raw));	return (made, len(raw));
+src/writer.cho	known = 0;	known = 2;
+src/writer.cho	if bytes.equal(name, "snappy") {	if false {
+src/writer.cho	bare = n;	bare = 0;
+src/writer.cho	first = buffer.size(r) - start;	first = 0;
+src/writer.cho	encoding = 8;	encoding = 0;
+src/writer.cho	there = there + some;	there = there + upto;
+src/writer.cho	if shape != 0 {	if true {
+src/writer.cho	b = buffer.push(heap, b, byte_of(dictionary.bits(d)));	b = buffer.push(heap, b, byte_of(1));
+src/writer.cho	b = emit.i32(heap, b, 0, 1, kind);	b = emit.i32(heap, b, 0, 1, 0);
+src/writer.cho	b = emit.field(heap, b, 4, 5 + kind, 12);	b = emit.field(heap, b, 4, 5, 12);
+src/writer.cho	b = emit.i64(heap, b, 7, 9, start + first);	b = emit.i64(heap, b, 7, 9, start);
+src/writer.cho	b = emit.i64(heap, b, 9, 11, start);	b = emit.i64(heap, b, 9, 11, start + first);
+src/writer.cho	b = emit.zigzag(heap, emit.list(heap, b, 1, 2, 3, 5), 8);	b = emit.zigzag(heap, emit.list(heap, b, 1, 2, 3, 5), 2);
+src/writer.cho	w.codec, vec.get(w.groups, g)	0, vec.get(w.groups, g)
+src/dictionary.cho	while 1 << bits < n {	while 1 << bits <= n {
+src/dictionary.cho	var bits = 1;	var bits = 0;
+src/dictionary.cho	if end - at != to - from {	if false {
+src/dictionary.cho	if to - from == 8 {	if to - from >= 8 {
+src/dictionary.cho	if size > most() {	if size >= most() {
+src/dictionary.cho	if ends[at] & 1 == 0 {	if true {
+src/dictionary.cho	good = tries < most_tries();	good = true;
+src/dictionary.cho	width(made) / 8 + 32 < whole;	width(made) / 8 < whole;
+src/dictionary.cho	good = good && size + used	good = good && used
+src/dictionary.cho	h = h ^ load_le64(cells, to - 8);	h = h ^ 0;
+src/dictionary.cho	while slots < rows * 2 && slots < most() / 2 {	while slots < rows * 2 && slots < most() / 16 {
+src/runs.cho	while to < len(values) && to < k + 8 && values[to] == values[k] {	while to < len(values) && to < k + 7 && values[to] == values[k] {
+src/runs.cho	return to == k + 8;	return to >= k + 1;
+src/runs.cho	if eight_same(values, k) {	if false {
+src/runs.cho	while to < len(values) && !eight_same(values, to) {	while to < len(values) {
+src/runs.cho	(to - k) / 8 << 1 | 1	(to - k) / 8 << 1
+src/runs.cho	i = i + 8;	i = i + 32;
+src/runs.cho	if k < len(values) {	if k + 1 < len(values) {
+src/snappy.cho	if differ != 0 {	if false {
+src/snappy.cho	return n + trailing_zeros(differ) / 8;	return n + trailing_zeros(differ) / 8 + 1;
+src/snappy.cho	if n < 60 {	if n < 61 {
+src/snappy.cho	out[at] = byte_of(58 + to - at << 2);	out[at] = byte_of(59 + to - at << 2);
+src/snappy.cho	if left < 68 {	if left < 60 {
+src/snappy.cho	if size < 12 && back < 2048 {	if size < 13 && back < 2048 {
+src/snappy.cho	if size < 12 && back < 2048 {	if size < 12 && back < 2049 {
+src/snappy.cho	back >> 8 << 5	0
+src/snappy.cho	at - back < 65536 &&	at - back < 65537 &&
+src/snappy.cho	at - back < 65536 &&	at - back < 65535 &&
+src/snappy.cho	&& four(src, back) == v {	{
+src/snappy.cho	at = at + (missed >> 5);	at = at + 1 + (missed >> 5);
+src/snappy.cho	missed = missed + 1;	missed = missed + 0;
+src/snappy.cho	var slots = 256;	var slots = 1;
+tools/csv2pq.cho	if codec > 0 && writer.codec_of(arg(args, codec)) < 0 {	if false {
 tools/csv2pq.cho	if len(text) == 0 && !quoted {	if len(text) == 0 {
 tools/csv2pq.cho	if first && at.row {	if false {
 tools/csv2pq.cho	} else if writer.place(g) != 0 {	} else if false {

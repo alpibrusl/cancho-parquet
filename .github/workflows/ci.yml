@@ -33,6 +33,7 @@ jobs:
       - name: What is a value of each type, and what csv2pq answers
         run: |
           cancho test tests/writer_test.cho src/*.cho --std
+          cancho test tests/smaller_test.cho src/*.cho --std
           sh tests/csv2pq.sh build/csv2pq build/pq2csv
 
       - name: Every cell is what PyArrow reads, from files PyArrow and DuckDB wrote

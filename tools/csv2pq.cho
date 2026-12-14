@@ -2,7 +2,7 @@ edition 9;
 
 // csv2pq -- a CSV as a Parquet file on standard output.
 //
-//     csv2pq [--types <name=type,...>] [--codec gzip|none] <file.csv> > <file.parquet>
+//     csv2pq [--types <name=type,...>] [--codec gzip|snappy|none] <file.csv> > <file.parquet>
 //
 // The first line names the columns. One that `--types` does not name is text; a type is one of `parquet.values`', and one
 // with `!` after it, `id=int64!`, has no nulls. An empty cell is a null and "" is an empty text, as `pq2csv` writes them.
@@ -18,7 +18,7 @@ import std.buffer;
 import std.bytes;
 
 fn usage[&i](io: &!i Io) -> [err_write] int {
-    write_err(io, "csv2pq [--types <name=type,...>] [--codec gzip|none] <file.csv>, with the types boolean, int32, int64, double, decimal(p,s), text, bytes, date, timestamp, datetime, and a ! after one for no nulls\n");
+    write_err(io, "csv2pq [--types <name=type,...>] [--codec gzip|snappy|none] <file.csv>, with the types boolean, int32, int64, double, decimal(p,s), text, bytes, date, timestamp, datetime, and a ! after one for no nulls\n");
     return 2;
 }
 
@@ -311,8 +311,8 @@ fn marked[&p](part: &p [byte]) -> [] bool {
     return len(part) >= 3 && int_of(part[0]) == 0xef && int_of(part[1]) == 0xbb && int_of(part[2]) == 0xbf;
 }
 
-fn convert[&h, &i, &f, &n, &t](heap: &!h Heap, io: &!i Io, file: &!f File, name: &n [byte], types: &t [byte], gzipped: bool) -> [heap, io_write, err_write, file_read] int {
-    var w = writer.open(heap, gzipped);
+fn convert[&h, &i, &f, &n, &t](heap: &!h Heap, io: &!i Io, file: &!f File, name: &n [byte], types: &t [byte], codec: int) -> [heap, io_write, err_write, file_read] int {
+    var w = writer.open(heap, codec);
     var b = buffer.empty(heap, 256);
     var part = buffer.reserve(heap, buffer.empty(heap, 1), 65536);
     var at = At { state: 0, line: 1, began: 1, naming: true, row: false, status: 0 };
@@ -395,10 +395,13 @@ fn run[&h, &i, &g, &f](heap: &!h Heap, io: &!i Io, args: &g Args, fs: &f Fs(""))
     if types > 0 && (len(arg(args, types)) == 0 || !well_formed(arg(args, types))) {
         return usage(io);
     }
-    if codec > 0 && !bytes.equal(arg(args, codec), "gzip") && !bytes.equal(arg(args, codec), "none") {
+    if codec > 0 && writer.codec_of(arg(args, codec)) < 0 {
         return usage(io);
     }
-    let gzipped = codec == 0 || bytes.equal(arg(args, codec), "gzip");
+    var made = writer.codec_of("gzip");
+    if codec > 0 {
+        made = writer.codec_of(arg(args, codec));
+    }
     let name = arg(args, a);
     if dotted(name) {
         write_err(io, "csv2pq: a path with two dots together is not opened; name the file without them\n");
@@ -413,9 +416,9 @@ fn run[&h, &i, &g, &f](heap: &!h Heap, io: &!i Io, args: &g Args, fs: &f Fs(""))
             var file = opened;
             borrow mut file as &!h2 in {
                 if types > 0 {
-                    status = convert(heap, io, h2, name, arg(args, types), gzipped);
+                    status = convert(heap, io, h2, name, arg(args, types), made);
                 } else {
-                    status = convert(heap, io, h2, name, "", gzipped);
+                    status = convert(heap, io, h2, name, "", made);
                 }
             }
             file_close(file);

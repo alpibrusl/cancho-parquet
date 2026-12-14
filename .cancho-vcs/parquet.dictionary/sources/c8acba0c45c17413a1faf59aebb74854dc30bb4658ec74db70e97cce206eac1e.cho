@@ -1,0 +1,187 @@
+edition 9;
+module parquet.dictionary;
+
+// The distinct values of one column of a row group, for the writer: each once, in the order they were first met, and for every
+// cell which of them it is. Values are compared as the plain bytes they are written as, so 0.0 and -0.0 are two.
+//
+// A column has none (`found` says so) when it would not be smaller for it, or when its dictionary would be past `most()`.
+
+import std.buffer;
+import std.bytes;
+import std.vec;
+
+pub res struct Dictionary {
+    // the values, plain, and where each begins and the last one ends
+    values: buffer.Buffer,
+    starts: vec.Vec[int],
+    // the value of each cell that is not a null
+    picks: Box[[int]],
+    good: bool,
+}
+
+// What the values may be, all together: 1 MB.
+pub fn most() -> [] int {
+    return 1048576;
+}
+
+// The slots tried for one value. With half of them empty a value is found in a few; more are tried only when the values were
+// chosen to have one hash, and then the column goes without a dictionary and not slowly.
+fn most_tries() -> [] int {
+    return 1000;
+}
+
+pub fn drop[&h](heap: &!h Heap, d: Dictionary) -> [heap] int {
+    let Dictionary { values, starts, picks, good } = d;
+    buffer.drop(heap, values);
+    vec.drop(heap, starts);
+    return unbox_slice(heap, picks);
+}
+
+pub fn found[&d](d: &d Dictionary) -> [] bool {
+    return d.good;
+}
+
+// How many values there are.
+pub fn count[&d](d: &d Dictionary) -> [] int {
+    return vec.size(d.starts) - 1;
+}
+
+pub fn plain[&d](d: &d Dictionary) -> [] &d [byte] {
+    return buffer.bytes(d.values);
+}
+
+// The values of the cells that are not nulls, from the `from`th on, `n` of them.
+pub fn picks[&d](d: &d Dictionary, from: int, n: int) -> [] &d [int] {
+    return contents(d.picks)[from..from + n];
+}
+
+// The bits a pick takes.
+pub fn bits[&d](d: &d Dictionary) -> [] int {
+    return width(count(d));
+}
+
+fn width(n: int) -> [] int {
+    var bits = 1;
+    while 1 << bits < n {
+        bits = bits + 1;
+    }
+    return bits;
+}
+
+// A hash of the value cells[from..to], which is four bytes or more; its highest bits are the best.
+fn hash[&c](cells: &c [byte], from: int, to: int) -> [] int {
+    var h = 0;
+    if to - from < 8 {
+        var i = from;
+        while i < to {
+            h = h << 8 | int_of(cells[i]);
+            i = i + 1;
+        }
+    } else {
+        var at = from;
+        while at + 8 < to {
+            h = wrapping_mul(h ^ load_le64(cells, at), 0x1e3779b97f4a7c15);
+            h = h ^ h >> 32 & 0xffffffff;
+            at = at + 8;
+        }
+        h = h ^ load_le64(cells, to - 8);
+    }
+    h = wrapping_mul(h, 0x1e3779b97f4a7c15);
+    return wrapping_mul(h ^ h >> 32 & 0xffffffff, 0x1e3779b97f4a7c15);
+}
+
+// Whether the value `v`, of those that begin at `starts`, is cells[from..to].
+fn is_it[&v, &s, &c](values: &v buffer.Buffer, starts: &s vec.Vec[int], v: int, cells: &c [byte], from: int, to: int) -> [] bool {
+    let at = vec.get(starts, v);
+    let end = vec.get(starts, v + 1);
+    if end - at != to - from {
+        return false;
+    }
+    if to - from == 8 {
+        return load_le64(buffer.bytes(values), at) == load_le64(cells, from);
+    }
+    return bytes.equal(buffer.bytes(values)[at..end], cells[from..to]);
+}
+
+// The dictionary of column i of `width` columns. ends[c] is twice where cell c ends in `cells`, and one more if it is a null.
+pub fn of[&h, &c, &e](heap: &!h Heap, cells: &c [byte], ends: &e [int], columns: int, i: int) -> [heap] Dictionary {
+    let rows = len(ends) / columns;
+    var slots = 16;
+    // a value is four bytes at least
+    while slots < rows * 2 && slots < most() / 2 {
+        slots = slots * 2;
+    }
+    var shift = 64;
+    var n = slots;
+    while n > 1 {
+        shift = shift - 1;
+        n = n / 2;
+    }
+    // the value that is in each slot, and one more
+    let table = box_slice(heap, slots, 0);
+    let picks = box_slice(heap, rows, 0);
+    var values = buffer.empty(heap, 1024);
+    var starts = vec.push(heap, vec.empty(heap, 64, 0), 0);
+    // how many values there are, and their bytes
+    var made = 0;
+    var size = 0;
+    // the cells' bytes
+    var whole = 0;
+    var used = 0;
+    var good = true;
+    borrow mut table as &!t in {
+        borrow mut picks as &!p in {
+            let slot = contents(t);
+            let pick = contents(p);
+            var row = 0;
+            while row < rows && good {
+                let at = row * columns + i;
+                let to = ends[at] / 2;
+                var from = 0;
+                if at > 0 {
+                    from = ends[at - 1] / 2;
+                }
+                if ends[at] & 1 == 0 {
+                    whole = whole + to - from;
+                    var s = hash(cells, from, to) >> shift & slots - 1;
+                    var tries = 0;
+                    var v = 0 - 1;
+                    while v < 0 && good {
+                        if slot[s] == 0 {
+                            v = made;
+                            size = size + to - from;
+                            if size > most() {
+                                good = false;
+                            } else {
+                                made = made + 1;
+                                slot[s] = made;
+                                values = buffer.append(heap, values, cells[from..to]);
+                                starts = vec.push(heap, starts, size);
+                            }
+                        } else {
+                            borrow values as &vr in {
+                                borrow starts as &sr in {
+                                    if is_it(vr, sr, slot[s] - 1, cells, from, to) {
+                                        v = slot[s] - 1;
+                                    }
+                                }
+                            }
+                            if v < 0 {
+                                s = s + 1 & slots - 1;
+                                tries = tries + 1;
+                                good = tries < most_tries();
+                            }
+                        }
+                    }
+                    pick[used] = v;
+                    used = used + 1;
+                }
+                row = row + 1;
+            }
+        }
+    }
+    unbox_slice(heap, table);
+    // the dictionary's page has a head of its own
+    good = good && size + used * width(made) / 8 + 32 < whole;
+    return Dictionary { values: values, starts: starts, picks: picks, good: good };
+}

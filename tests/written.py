@@ -6,6 +6,7 @@
 PyArrow writes a table, pq2csv (which tests/judge.py holds to PyArrow) gives it as CSV, csv2pq writes that, and PyArrow must
 read the first table back, its types and its nulls too, with every page's checksum verified. DuckDB and pq2csv read it as well.
 """
+import datetime as dt
 import os
 import random
 import sys
@@ -33,7 +34,23 @@ def made(rng, rows, nulls):
     return judge.made(rng, rows, nulls).select(list(TYPES)).cast(whole)
 
 
-def differs(to, back, d, table, types, codec, groups=1):
+def placed(file):
+    """Which columns have a dictionary in every row group, and None if a file's footer does not say where its pages are."""
+    names = set(file.schema_arrow.names)
+    for g in range(file.metadata.num_row_groups):
+        at = 4 if g == 0 else at
+        for c in range(file.metadata.num_columns):
+            chunk = file.metadata.row_group(g).column(c)
+            first = chunk.dictionary_page_offset if chunk.has_dictionary_page else chunk.data_page_offset
+            if first != at or chunk.has_dictionary_page != (chunk.data_page_offset > at) or chunk.has_dictionary_page != ("RLE_DICTIONARY" in chunk.encodings):
+                return None
+            at += chunk.total_compressed_size
+            if not chunk.has_dictionary_page:
+                names.discard(chunk.path_in_schema)
+    return names
+
+
+def differs(to, back, d, table, types, codec, groups=1, dictionaries=None):
     first, csv, path = (os.path.join(d, x) for x in ("first.parquet", "t.csv", "t.parquet"))
     pq.write_table(table, first)
     code, out, err = run(back, [first])
@@ -59,6 +76,11 @@ def differs(to, back, d, table, types, codec, groups=1):
     chunks = [file.metadata.row_group(g).column(c) for g in range(file.metadata.num_row_groups) for c in range(table.num_columns)]
     if codec == "none" and any(c.total_uncompressed_size != c.total_compressed_size for c in chunks):
         return "sizes of what is not compressed"
+    if any(c.compression != {"none": "UNCOMPRESSED"}.get(codec, codec.upper()) for c in chunks):
+        return "the codec in the footer"
+    found = placed(file)
+    if found is None or dictionaries is not None and table.num_rows and found != set(dictionaries):
+        return "dictionaries", found
     duck = duckdb.connect()
     duck.sql("set timezone = 'UTC'")
     rows = duck.sql("select count(*) from '%s'" % path).fetchone()[0]
@@ -73,7 +95,7 @@ def main():
     to, back = (os.path.abspath(x) for x in sys.argv[1:3])
     rng = random.Random(3)
     with tempfile.TemporaryDirectory() as d:
-        for codec in ("gzip", "none"):
+        for codec in ("gzip", "none", "snappy"):
             wrong = None
             for rows, nulls in ((0, 0.5), (1, 0.0), (1, 1.0), (7, 0.5), (8, 0.5), (9, 0.5), (3000, 0.0), (3000, 0.2), (3001, 0.9), (500, 1.0)):
                 t = made(rng, rows, nulls)
@@ -90,6 +112,21 @@ def main():
                           "t": pa.array(["x" * 3_000_000 if i == 5 else None if i % 11 == 0 else "row %d" % i for i in range(n)])})
             wrong = differs(to, back, d, t, "n=int64,o=boolean,x=double", codec, groups=2)
             held("%s: %d rows, in pages and two row groups" % (codec, n), wrong is None, wrong)
+            # dictionaries: of every type that can have one, in pages and two row groups, and beside them columns that are
+            # smaller without one or whose values are more than a dictionary may be
+            n = 700_000
+            days, places = dt.date(2026, 1, 1), [rng.randrange(n) for _ in range(n)]
+            t = pa.table({"one": pa.array(["always"] * n), "n": pa.array([None if i % 5 == 0 else i % 300 - 7 for i in range(n)], pa.int64()),
+                          "x": pa.array([[0.0, -0.0, float("nan"), 1.5][i // 1000 % 4] for i in range(n)]),
+                          "d": pa.array([days + dt.timedelta(i % 365) for i in range(n)], pa.date32()),
+                          "t": pa.array([None if i % 9 == 0 else "item %d" % (p % 40_000) for i, p in enumerate(places)]),
+                          "all": pa.array(range(n), pa.int64()), "o": pa.array([i % 2 == 0 for i in range(n)]),
+                          "none": pa.array([None] * n, pa.int64()), "many": pa.array(["%010d" % (p % 80_000) for p in places])})
+            wrong = differs(to, back, d, t, "n=int64,x=double,d=date,all=int64,o=boolean,none=int64", codec, groups=2, dictionaries=["one", "n", "x", "d", "t"])
+            held("%s: dictionaries where they are smaller" % codec, wrong is None, wrong)
+            size = os.path.getsize(os.path.join(d, "t.parquet"))
+            whole = sum(b.size for c in t.columns for a in c.chunks for b in a.buffers() if b)
+            held("%s: and the file is (%d bytes, of %d)" % (codec, size, whole), size < whole * 0.6, (size, whole))
         t = pa.table({"column %d" % i: pa.array([i, None], pa.int64()) for i in range(1000)})
         wrong = differs(to, back, d, t, ",".join("%s=int64" % n for n in t.column_names), "gzip")
         held("a thousand columns", wrong is None, wrong)
