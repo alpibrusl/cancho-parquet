@@ -17,7 +17,7 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Formatting
-        run: cancho fmt --check src tools
+        run: cancho fmt --check src tools tests
 
       - name: Build
         run: cancho build
@@ -25,13 +25,25 @@ jobs:
       - name: The published stores are what the sources say
         run: sh scripts/publish.sh --check
 
-      - name: What the program can reach is what docs/authority.txt says
-        run: cancho authority src/*.cho tools/pq2csv.cho --std | diff docs/authority.txt -
+      - name: What each program can reach is what docs/authority*.txt say
+        run: |
+          cancho authority src/*.cho tools/pq2csv.cho --std | diff docs/authority.txt -
+          cancho authority src/*.cho tools/csv2pq.cho --std | diff docs/authority-csv2pq.txt -
+
+      - name: What is a value of each type, and what csv2pq answers
+        run: |
+          cancho test tests/writer_test.cho src/*.cho --std
+          sh tests/csv2pq.sh build/csv2pq build/pq2csv
 
       - name: Every cell is what PyArrow reads, from files PyArrow and DuckDB wrote
         run: |
           pip install pyarrow==24.0.0 duckdb==1.5.6
           TRIES=1000 python3 tests/judge.py build/pq2csv
 
+      - name: PyArrow and DuckDB read back what csv2pq wrote
+        run: python3 tests/written.py build/csv2pq build/pq2csv
+
       - name: The mutants still apply
-        run: python3 tests/mutants.py --check
+        run: |
+          python3 tests/mutants.py --check
+          sh tests/writer_mutants.sh --check

@@ -1,0 +1,10 @@
+{
+  "op_id": "5cb8acd5a28ff62691f80bc3eda68fb7f78df4e3452c479c713066a587a4668f",
+  "operation": {
+    "kind": "AddFunction",
+    "sig_id": "007a06fae6f761e9815e97ccd06321ba1ffd72817542554b7329ca7580f2bf4e",
+    "stage_id": "151f06e340f9f1bb4b835ec2c4299d1338507069869d48f54d9529157886788b",
+    "effects": [],
+    "edition": 1
+  }
+}

@@ -1,0 +1,407 @@
+edition 9;
+
+// The writer's own rules: which text is a value of a type and which is refused, and what the writer answers when it is not
+// called as it should be. What other programs read in its files is tests/written.py's.
+
+import parquet.emit;
+import parquet.fault;
+import parquet.text;
+import parquet.thrift;
+import parquet.values;
+import parquet.writer;
+import std.buffer;
+import std.bytes;
+import std.test;
+
+// The value of a cell that must be one.
+fn is[&t, &c](type: &t [byte], cell: &c [byte], value: int) -> [] int {
+    let (kind, one, two) = values.type_of(type);
+    test.assert(kind != 0);
+    let (v, good) = values.number(cell, kind, one, two);
+    test.assert(good);
+    return test.assert_eq(v, value);
+}
+
+fn not[&t, &c](type: &t [byte], cell: &c [byte]) -> [] int {
+    let (kind, one, two) = values.type_of(type);
+    test.assert(kind != 0);
+    let (v, good) = values.number(cell, kind, one, two);
+    return test.assert(!good);
+}
+
+fn no_type[&t](type: &t [byte]) -> [] int {
+    let (kind, one, two) = values.type_of(type);
+    return test.assert_eq(kind, 0);
+}
+
+fn test_the_types_there_are() -> [] int {
+    let (kind, scale, precision) = values.type_of("decimal(18,4)");
+    test.assert_eq(scale, 4);
+    test.assert_eq(precision, 18);
+    let (k1, s1, p1) = values.type_of("decimal(5,5)");
+    test.assert(k1 != 0);
+    no_type("");
+    no_type("int");
+    no_type("Int64");
+    no_type("decimal");
+    no_type("decimal(");
+    no_type("decimal()");
+    no_type("decimal(19,2)");
+    no_type("decimal(0,0)");
+    no_type("decimal(4,5)");
+    no_type("decimal(4)");
+    no_type("decimal(4,)");
+    no_type("decimal(,4)");
+    no_type("decimal(4,-1)");
+    return no_type("decimal(4,2) ");
+}
+
+fn test_integers() -> [] int {
+    let least = 0 - 9223372036854775807 - 1;
+    is("int64", "0", 0);
+    is("int64", "-0", 0);
+    is("int64", "007", 7);
+    is("int64", "9223372036854775807", 9223372036854775807);
+    is("int64", "-9223372036854775808", least);
+    is("int32", "2147483647", 2147483647);
+    is("int32", "-2147483648", 0 - 2147483648);
+    not("int64", "9223372036854775808");
+    not("int64", "-9223372036854775809");
+    not("int64", "9223372036854775810");
+    not("int64", "92233720368547758070");
+    not("int64", "99999999999999999999999999");
+    not("int32", "2147483648");
+    not("int32", "-2147483649");
+    not("int64", "");
+    not("int64", "-");
+    not("int64", "+1");
+    not("int64", " 1");
+    not("int64", "1 ");
+    not("int64", "1.0");
+    not("int64", "1,000");
+    not("int64", "--1");
+    return not("int64", "0x10");
+}
+
+fn test_booleans() -> [] int {
+    is("boolean", "true", 1);
+    is("boolean", "false", 0);
+    not("boolean", "");
+    not("boolean", "True");
+    not("boolean", "1");
+    return not("boolean", "truer");
+}
+
+fn test_decimals() -> [] int {
+    is("decimal(9,2)", "12.3", 1230);
+    is("decimal(9,2)", "12.30", 1230);
+    is("decimal(9,2)", "12.3000", 1230);
+    is("decimal(9,2)", "12", 1200);
+    is("decimal(9,2)", "-0.05", 0 - 5);
+    is("decimal(9,2)", "0000000000009999999.99", 999999999);
+    is("decimal(18,0)", "-999999999999999999", 0 - 999999999999999999);
+    is("decimal(18,18)", "0.999999999999999999", 999999999999999999);
+    not("decimal(9,2)", "12.345");
+    not("decimal(9,2)", "10000000");
+    not("decimal(9,2)", "10000000.00");
+    not("decimal(18,0)", "1000000000000000000");
+    not("decimal(18,18)", "1");
+    not("decimal(9,2)", "1.");
+    not("decimal(9,2)", ".5");
+    not("decimal(9,2)", "1.2.3");
+    not("decimal(9,2)", "1e2");
+    not("decimal(9,2)", "");
+    return not("decimal(9,2)", "-");
+}
+
+// Every day of the years 1 to 9999, written by the reader's own hand and read back.
+fn test_every_day() -> [] int {
+    let (kind, one, two) = values.type_of("date");
+    region r {
+        let t = alloc_slice[r](text.room(), byte_of(0));
+        var day = 0 - 719162;
+        while day <= 2932896 {
+            let n = text.put_date(t, 0, day);
+            let (v, good) = values.number(t[0..n], kind, one, two);
+            test.assert(good && v == day);
+            day = day + 1;
+        }
+    }
+    not("date", "0000-12-31");
+    not("date", "2023-02-29");
+    not("date", "1900-02-29");
+    not("date", "2024-02-30");
+    not("date", "2024-04-31");
+    not("date", "2024-13-01");
+    not("date", "2024-00-01");
+    not("date", "2024-01-00");
+    not("date", "2024-1-01");
+    not("date", "2024/01/01");
+    not("date", "10000-01-01");
+    return not("date", "2024-01-01T00:00:00");
+}
+
+fn test_times() -> [] int {
+    is("timestamp", "1970-01-01T00:00:00Z", 0);
+    is("timestamp", "1970-01-01 00:00:01.5Z", 1500000);
+    is("timestamp", "1970-01-01T00:00:00.000001000Z", 1);
+    is("timestamp", "1970-01-01T02:00:00+02:00", 0);
+    is("timestamp", "1969-12-31T18:30:00-05:30", 0);
+    is("timestamp", "1969-12-31T23:59:59.999999Z", 0 - 1);
+    is("datetime", "1970-01-01T00:00:00", 0);
+    is("datetime", "1970-01-01T23:59:59.999999", 86399999999);
+    not("timestamp", "1970-01-01T00:00:00");
+    not("datetime", "1970-01-01T00:00:00Z");
+    not("datetime", "1970-01-01T00:00:00+00:00");
+    not("datetime", "1970-01-01T00:00:00.0000001");
+    not("datetime", "1970-01-01T00:00:00.");
+    not("datetime", "1970-01-01T24:00:00");
+    not("datetime", "1970-01-01T00:60:00");
+    not("datetime", "1970-01-01T00:00:60");
+    not("datetime", "1970-01-01T00:00");
+    not("datetime", "1970-01-01");
+    not("datetime", "1970-01-01_00:00:00");
+    not("timestamp", "1970-01-01T00:00:00+0200");
+    not("timestamp", "1970-01-01T00:00:00+24:00");
+    not("timestamp", "1970-01-01T00:00:00 02:00");
+    return not("timestamp", "1970-01-01T00:00:00Zulu");
+}
+
+// Numbers that look like chance and are the same every time.
+fn after(x: int) -> [] int {
+    var v = x ^ x >> 12 & 0xfffffffffffff;
+    v = v ^ v << 25;
+    return v ^ v >> 27 & 0x1fffffffff;
+}
+
+fn test_times_read_back() -> [] int {
+    let (kind, one, two) = values.type_of("timestamp");
+    region r {
+        let t = alloc_slice[r](text.room(), byte_of(0));
+        var x = 88172645463325252;
+        var i = 0;
+        while i < 1000000 {
+            x = after(x);
+            // within the years 1 to 9999
+            let v = x % 62000000000000000;
+            let n = text.put_stamp(t, 0, v, 1000000, true);
+            let (got, good) = values.number(t[0..n], kind, one, two);
+            test.assert(good && got == v);
+            i = i + 1;
+        }
+    }
+    return 0;
+}
+
+// Any 64 bits that are a double, as the shortest decimal and back.
+fn test_doubles_read_back() -> [] int {
+    let (kind, one, two) = values.type_of("double");
+    region r {
+        let t = alloc_slice[r](text.room(), byte_of(0));
+        var x = 88172645463325252;
+        var i = 0;
+        while i < 1000000 {
+            x = after(x);
+            let f = float_of_bits(x);
+            if !is_nan(f) {
+                let n = text.put_double(t, 0, f);
+                let (got, good) = values.number(t[0..n], kind, one, two);
+                test.assert(good && got == x);
+            }
+            i = i + 1;
+        }
+    }
+    return 0;
+}
+
+fn test_doubles() -> [] int {
+    is("double", "1", bits_of(1.0));
+    is("double", "-0.0", bits_of(0.0) | 1 << 63);
+    is("double", "1E3", bits_of(1000.0));
+    is("double", "1e+3", bits_of(1000.0));
+    is("double", "0.1", bits_of(0.1));
+    is("double", "4.9e-324", 1);
+    is("double", "2.4e-324", 0);
+    is("double", "1.7976931348623157e308", bits_of(1.7976931348623157e308));
+    is("double", "inf", 0x7ff0000000000000);
+    is("double", "-inf", 0x7ff0000000000000 | 1 << 63);
+    is("double", "NaN", 0x7ff8000000000000);
+    not("double", "1e309");
+    not("double", "-1e999");
+    not("double", "");
+    not("double", "-");
+    not("double", ".5");
+    not("double", "5.");
+    not("double", "1e");
+    not("double", "1e+");
+    not("double", "0x1p3");
+    not("double", "infinity");
+    not("double", "nan");
+    not("double", "1 ");
+    return not("double", "1,5");
+}
+
+// The next cell, and the fault it must answer.
+fn given[&h, &t](heap: &!h Heap, w: writer.Writer, cell: &t [byte], why: int) -> [heap] writer.Writer {
+    let (with, got) = writer.put(heap, w, cell);
+    test.assert_eq(got, why);
+    return with;
+}
+
+fn column[&h, &n, &t](heap: &!h Heap, w: writer.Writer, name: &n [byte], type: &t [byte], nulls: bool, why: int) -> [heap] writer.Writer {
+    let (with, got) = writer.column(heap, w, name, type, nulls);
+    test.assert_eq(got, why);
+    return with;
+}
+
+fn finished[&h](heap: &!h Heap, w: writer.Writer, why: int) -> [heap] writer.Writer {
+    let (with, got) = writer.finish(heap, w);
+    test.assert_eq(got, why);
+    return with;
+}
+
+fn test_columns_that_cannot_be[&h](heap: &!h Heap) -> [heap] int {
+    var w = writer.open(heap, false);
+    w = finished(heap, w, fault.column());
+    w = given(heap, w, "x", fault.column());
+    w = column(heap, w, "", "text", true, fault.column());
+    w = column(heap, w, "a", "varchar", true, fault.column());
+    w = column(heap, w, "a", "text", true, 0);
+    w = column(heap, w, "a", "int64", true, fault.column());
+    let half = buffer.push(heap, buffer.empty(heap, 1), byte_of(0xc3));
+    borrow half as &r in {
+        w = column(heap, w, buffer.bytes(r), "text", true, fault.column());
+    }
+    buffer.drop(heap, half);
+    w = column(heap, w, "A", "text", true, 0);
+    borrow w as &r in {
+        test.assert_eq(writer.count(r), 2);
+    }
+    w = given(heap, w, "x", 0);
+    w = column(heap, w, "late", "text", true, fault.column());
+    writer.drop(heap, w);
+    return 0;
+}
+
+fn test_a_refused_cell_is_not_there[&h](heap: &!h Heap) -> [heap] int {
+    var w = writer.open(heap, false);
+    w = column(heap, w, "n", "int64", false, 0);
+    w = column(heap, w, "t", "text", true, 0);
+    w = given(heap, w, "one", fault.cell());
+    let (with, why) = writer.null(heap, w);
+    test.assert_eq(why, fault.missing());
+    w = given(heap, with, "1", 0);
+    borrow w as &r in {
+        test.assert_eq(writer.place(r), 1);
+    }
+    w = finished(heap, w, fault.short_row());
+    let half = buffer.push(heap, buffer.empty(heap, 1), byte_of(0xc3));
+    borrow half as &r in {
+        w = given(heap, w, buffer.bytes(r), fault.cell());
+    }
+    buffer.drop(heap, half);
+    w = given(heap, w, "there", 0);
+    borrow mut w as &!r in {
+        writer.taken(r);
+    }
+    w = finished(heap, w, 0);
+    borrow w as &r in {
+        // the page's data, with no compression: the two lengths of the levels, a run of one, and the cell
+        test.assert(bytes.find(writer.bytes(r), "there") > 0);
+        test.assert(bytes.find(writer.bytes(r), "one") < 0);
+        test.assert(bytes.ends_with(writer.bytes(r), "PAR1"));
+        test.assert(!bytes.starts_with(writer.bytes(r), "PAR1"));
+    }
+    // it is closed
+    w = finished(heap, w, fault.column());
+    w = given(heap, w, "2", fault.column());
+    writer.drop(heap, w);
+    return 0;
+}
+
+fn test_a_cell_has_a_longest[&h](heap: &!h Heap) -> [heap] int {
+    let long = box_slice(heap, writer.most_cell() + 1, byte_of('x'));
+    var w = writer.open(heap, false);
+    w = column(heap, w, "t", "text", true, 0);
+    borrow long as &r in {
+        w = given(heap, w, contents(r), fault.too_large());
+        w = given(heap, w, contents(r)[1..len(contents(r))], 0);
+    }
+    unbox_slice(heap, long);
+    writer.drop(heap, w);
+    return 0;
+}
+
+fn number_back[&h](heap: &!h Heap, v: int) -> [heap] int {
+    let b = emit.zigzag(heap, buffer.empty(heap, 10), v);
+    borrow b as &r in {
+        region s {
+            let p = alloc_slice[s](2, 0);
+            test.assert_eq(thrift.number(buffer.bytes(r), p), v);
+            test.assert(!thrift.bad(p) && p[0] == buffer.size(r));
+        }
+    }
+    return buffer.drop(heap, b);
+}
+
+// What the reader's Thrift makes of the writer's.
+fn test_thrift_reads_back[&h](heap: &!h Heap) -> [heap] int {
+    number_back(heap, 0);
+    number_back(heap, 9223372036854775807);
+    number_back(heap, 0 - 9223372036854775807 - 1);
+    var x = 88172645463325252;
+    var i = 0;
+    while i < 100000 {
+        x = after(x);
+        // of every length
+        number_back(heap, x >> i % 64);
+        i = i + 1;
+    }
+    var n = 0;
+    while n < 200 {
+        var b = emit.list(heap, buffer.empty(heap, 8), 3, 4, n, 5);
+        // a list's elements are there, or the reader does not believe its length
+        var k = 0;
+        while k < n {
+            b = emit.zigzag(heap, b, 0);
+            k = k + 1;
+        }
+        borrow b as &r in {
+            region s {
+                let p = alloc_slice[s](2, 0);
+                test.assert_eq(thrift.field(buffer.bytes(r), p, 3), 4 * 16 + 9);
+                test.assert_eq(thrift.list(buffer.bytes(r), p), n * 16 + 5);
+                test.assert_eq(buffer.size(r) - p[0], n);
+            }
+        }
+        buffer.drop(heap, b);
+        n = n + 1;
+    }
+    return 0;
+}
+
+// Two cells that are together more than a page's megabyte are two pages.
+fn test_a_page_ends_before_it_is_too_long[&h](heap: &!h Heap) -> [heap] int {
+    let cell = box_slice(heap, 900000, byte_of('x'));
+    var w = writer.open(heap, false);
+    w = column(heap, w, "t", "text", false, 0);
+    borrow cell as &r in {
+        w = given(heap, w, contents(r), 0);
+        w = given(heap, w, contents(r), 0);
+    }
+    unbox_slice(heap, cell);
+    w = finished(heap, w, 0);
+    borrow w as &r in {
+        region s {
+            let p = alloc_slice[s](2, 0);
+            // the first page's header is after the file's mark: its type, and then its bytes
+            p[0] = 4;
+            test.assert_eq(thrift.field(writer.bytes(r), p, 0), 1 * 16 + 5);
+            thrift.number(writer.bytes(r), p);
+            test.assert_eq(thrift.field(writer.bytes(r), p, 1), 2 * 16 + 5);
+            test.assert_eq(thrift.number(writer.bytes(r), p), 900004);
+        }
+    }
+    writer.drop(heap, w);
+    return 0;
+}
