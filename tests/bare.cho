@@ -1,7 +1,9 @@
 edition 9;
 
-// bare -- every column of a file, each asked for bare (`reader.open_bare`), for tests/judge.py: a row a line, its cells joined by
-// commas, a bare cell as `=` and its integer, a null as `null`, any other cell as its text in hex; then `status 0` or the fault's tag.
+// bare -- every column of a file, each asked for bare or for its dictionary indexes (`reader.open_bare`), for tests/judge.py: a
+// line `group G` before each batch, then a row a line, its cells joined by commas, a bare cell as `=` and its integer, a null as
+// `null`, any other cell as its text in hex, and for a column asked for its indexes `#` and the index; then `status 0` or the
+// fault's tag.
 //
 //     bare <file>
 
@@ -53,7 +55,16 @@ fn rows[&h, &i, &f](heap: &!h Heap, io: &!i Io, file: &!f File) -> [heap, io_wri
     borrow held as &m in {
         if why == 0 {
             let which = box_slice(heap, meta.count(m), 0);
-            let all = box_slice(heap, meta.count(m), 1);
+            var all = box_slice(heap, meta.count(m), 1);
+            borrow mut all as &!aw in {
+                var c = 0;
+                while c < meta.count(m) {
+                    if reader.index_kind(m, c) {
+                        contents(aw)[c] = 2;
+                    }
+                    c = c + 1;
+                }
+            }
             borrow mut which as &!w in {
                 var c = 0;
                 while c < meta.count(m) {
@@ -73,6 +84,11 @@ fn rows[&h, &i, &f](heap: &!h Heap, io: &!i Io, file: &!f File) -> [heap, io_wri
                         var out = buffer.empty(heap, 4096);
                         borrow r as &rr in {
                             let k = len(contents(w));
+                            if n > 0 {
+                                out = buffer.append(heap, out, "group ");
+                                out = put_int(heap, out, rr.group);
+                                out = buffer.push(heap, out, byte_of('\n'));
+                            }
                             var row = 0;
                             while row < n {
                                 var i = 0;
@@ -95,6 +111,10 @@ fn rows[&h, &i, &f](heap: &!h Heap, io: &!i Io, file: &!f File) -> [heap, io_wri
                                             out = buffer.push(heap, out, hex_digit(int_of(text[j]) & 15));
                                             j = j + 1;
                                         }
+                                    }
+                                    if reader.index_kind(m, contents(w)[i]) {
+                                        out = buffer.push(heap, out, byte_of('#'));
+                                        out = put_int(heap, out, contents(rr.values)[row * k + i]);
                                     }
                                     i = i + 1;
                                 }
