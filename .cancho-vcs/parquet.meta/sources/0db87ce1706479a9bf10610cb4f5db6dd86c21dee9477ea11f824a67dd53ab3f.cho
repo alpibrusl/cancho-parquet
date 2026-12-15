@@ -33,9 +33,12 @@ pub fn width() -> [] int {
 }
 
 // What the table of chunks says of one: [0] its codec, [1] its values, [2] the byte of the file its first page is at,
-// [3] its bytes.
+// [3] its bytes; and of its statistics, for a program that passes over row groups: [4] 1 when [5] and [6] are its least and
+// its most value, as the integers `reader.open_bare` gives (a column of INT32 or INT64 whose writer gave both; an unsigned one
+// masked to its bits, and one of 64 bits never), [7] its nulls or -1 when not said, [8] the byte its dictionary page is at or
+// -1, [9] 1 when the writer said every data page of it is of the dictionary's indexes (`encoding_stats`).
 pub fn wide() -> [] int {
-    return 4;
+    return 10;
 }
 
 // The kinds: how a value is written as text.
@@ -480,12 +483,122 @@ fn schema[&h, &s, &p](heap: &!h Heap, src: &s [byte], p: &!p [int], given: Meta)
     return (Meta { names: n, columns: c, chunks: chunks, groups: groups }, why);
 }
 
-// A column of a row group into o: [0] to [3] as `wide()` says. `file` is where its bytes must end: the footer's first.
-fn one_chunk[&s, &p, &o](src: &s [byte], p: &!p [int], o: &!o [int], file: int) -> [] int {
+// The integer of a statistic's bytes `src[a..b]` for a column of physical type `physical` (1 INT32, 2 INT64) and kind `kind`
+// (`bits` of an unsigned one): true and it, or false when it is not one.
+fn stat_value[&s](src: &s [byte], a: int, b: int, physical: int, kind: int, bits: int) -> [] (bool, int) {
+    var size = 8;
+    if physical == 1 {
+        size = 4;
+    } else if physical != 2 {
+        return (false, 0);
+    }
+    if b - a != size || kind == unsigned() && bits >= 64 {
+        return (false, 0);
+    }
+    var v = 0;
+    var i = size - 1;
+    while i >= 0 {
+        v = v << 8 | int_of(src[a + i]);
+        i = i - 1;
+    }
+    if size == 4 && v >= 2147483648 {
+        v = v - 4294967296;
+    }
+    if kind == unsigned() {
+        v = v & (1 << bits) - 1;
+    }
+    return (true, v);
+}
+
+// `Statistics` of a column chunk into o[4] to o[7] (see `wide()`): `min_value` and `max_value`, or for a signed column the
+// fields they replaced, `min` and `max`, whose order a writer of old got wrong only for an unsigned or a text column.
+fn statistics[&s, &p, &o](src: &s [byte], p: &!p [int], o: &!o [int], physical: int, kind: int, bits: int) -> [] int {
+    var lo = 0;
+    var hi = 0;
+    var has = 0;
+    var old_lo = 0;
+    var old_hi = 0;
+    var old = 0;
+    var g = thrift.field(src, p, 0);
+    while g != 0 {
+        let what = g >> 4;
+        let k = g & 15;
+        if (what == 1 || what == 2 || what == 5 || what == 6) && k == 8 {
+            let (a, b) = thrift.binary(src, p);
+            let (ok, v) = stat_value(src, a, b, physical, kind, bits);
+            if ok && what == 6 {
+                lo = v;
+                has = has | 1;
+            } else if ok && what == 5 {
+                hi = v;
+                has = has | 2;
+            } else if ok && what == 2 {
+                old_lo = v;
+                old = old | 1;
+            } else if ok && what == 1 {
+                old_hi = v;
+                old = old | 2;
+            }
+        } else if what == 3 && (k == 5 || k == 6) {
+            o[7] = thrift.number(src, p);
+        } else {
+            thrift.skip(src, p, k, false, 0);
+        }
+        g = thrift.field(src, p, what);
+    }
+    if has == 3 {
+        o[4] = 1;
+        o[5] = lo;
+        o[6] = hi;
+    } else if old == 3 && kind != unsigned() {
+        o[4] = 1;
+        o[5] = old_lo;
+        o[6] = old_hi;
+    }
+    return 0;
+}
+
+// `encoding_stats` of a column chunk: 1 when every data page is of a dictionary's indexes (PLAIN_DICTIONARY or RLE_DICTIONARY)
+// (a chunk of no data page has no value, and is one), else 0.
+fn all_indexes[&s, &p](src: &s [byte], p: &!p [int]) -> [] int {
+    let l = thrift.list(src, p);
+    var all = 1;
+    var i = 0;
+    while i < l >> 4 && !thrift.bad(p) {
+        var page = 0 - 1;
+        var encoding = 0 - 1;
+        var g = thrift.field(src, p, 0);
+        while g != 0 {
+            let what = g >> 4;
+            if (what == 1 || what == 2) && g & 15 == 5 {
+                let v = thrift.number(src, p);
+                if what == 1 {
+                    page = v;
+                } else {
+                    encoding = v;
+                }
+            } else {
+                thrift.skip(src, p, g & 15, false, 0);
+            }
+            g = thrift.field(src, p, what);
+        }
+        if (page == 0 || page == 3) && encoding != 2 && encoding != 8 {
+            all = 0;
+        }
+        i = i + 1;
+    }
+    return all;
+}
+
+// A column of a row group into o, as `wide()` says. `file` is where its bytes must end: the footer's first. `physical`, `kind`
+// and `bits` are the column's, for its statistics.
+fn one_chunk[&s, &p, &o](src: &s [byte], p: &!p [int], o: &!o [int], file: int, physical: int, column_kind: int, bits: int) -> [] int {
     var first = 0 - 1;
     var dictionary = 0;
     var why = 0;
     var seen = false;
+    o[7] = 0 - 1;
+    o[8] = 0 - 1;
     var h = thrift.field(src, p, 0);
     while h != 0 {
         let id = h >> 4;
@@ -514,6 +627,10 @@ fn one_chunk[&s, &p, &o](src: &s [byte], p: &!p [int], o: &!o [int], file: int) 
                     } else if what == 11 {
                         dictionary = v;
                     }
+                } else if what == 12 && kind == 12 {
+                    statistics(src, p, o, physical, column_kind, bits);
+                } else if what == 13 && kind == 9 {
+                    o[9] = all_indexes(src, p);
                 } else {
                     thrift.skip(src, p, kind, false, 0);
                 }
@@ -533,6 +650,7 @@ fn one_chunk[&s, &p, &o](src: &s [byte], p: &!p [int], o: &!o [int], file: int) 
     // some writers say a dictionary at 0, which is no place for one
     if dictionary > 0 && dictionary < first {
         first = dictionary;
+        o[8] = dictionary;
     }
     if !seen || o[1] < 0 || first < 0 || first > file || o[3] < 0 || o[3] > file - first {
         return fault.footer();
@@ -551,7 +669,18 @@ fn row_groups[&h, &s, &p](heap: &!h Heap, src: &s [byte], p: &!p [int], given: M
     }
     var why = 0;
     region r {
-        let o = alloc_slice[r](4, 0);
+        let o = alloc_slice[r](wide(), 0);
+        // each column's physical type, kind and bits, for its statistics
+        let shape = alloc_slice[r](3 * wanted + 1, 0);
+        borrow columns as &k in {
+            var j = 0;
+            while j < wanted {
+                shape[3 * j] = vec.get(k, j * width() + 2);
+                shape[3 * j + 1] = vec.get(k, j * width() + 6);
+                shape[3 * j + 2] = vec.get(k, j * width() + 7);
+                j = j + 1;
+            }
+        }
         let l = thrift.list(src, p);
         if l >> 4 > 0 && l & 15 != 12 {
             why = fault.footer();
@@ -567,13 +696,17 @@ fn row_groups[&h, &s, &p](heap: &!h Heap, src: &s [byte], p: &!p [int], given: M
                     let m = thrift.list(src, p);
                     while why == 0 && got < m >> 4 {
                         var k = 0;
-                        while k < 4 {
+                        while k < wide() {
                             o[k] = 0;
                             k = k + 1;
                         }
-                        why = one_chunk(src, p, o, file);
+                        if got < wanted {
+                            why = one_chunk(src, p, o, file, shape[3 * got], shape[3 * got + 1], shape[3 * got + 2]);
+                        } else {
+                            why = one_chunk(src, p, o, file, 0, 0, 0);
+                        }
                         k = 0;
-                        while k < 4 {
+                        while k < wide() {
                             c = vec.push(heap, c, o[k]);
                             k = k + 1;
                         }

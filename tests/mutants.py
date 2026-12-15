@@ -24,6 +24,15 @@ MUTANTS = [
     # row groups alone (reader.open_bare_groups): each is noticed by the judge's `bared`
     ("reader", "last: to, skip: 0, limit: 0 - 1", "last: to + 1, skip: 0, limit: 0 - 1"),
     ("reader", "group: from - 1, left: 0, stride: stride, weight: weight, fault_in: fault_in, last: to", "group: from, left: 0, stride: stride, weight: weight, fault_in: fault_in, last: to"),
+    # statistics (meta.wide(), [4] to [9]) and reader.longest: each is noticed by the judge's `stated`
+    ("meta", "    if size == 4 && v >= 2147483648 {", "    if false {"),
+    ("meta", "    if kind == unsigned() {\n        v = v & (1 << bits) - 1;", "    if false {\n        v = v & (1 << bits) - 1;"),
+    ("meta", "            if ok && what == 6 {", "            if ok && what == 5 {"),
+    ("meta", "            o[7] = thrift.number(src, p);", "            o[7] = thrift.number(src, p) + 1;"),
+    ("meta", "        if (page == 0 || page == 3) && encoding != 2 && encoding != 8 {", "        if (page == 0 || page == 3) && encoding != 2 && encoding != 8 && encoding != 0 {"),
+    # (not mutated: `has == 3`, a least without a most, and `h[0] == 2`, a dictionary's offset at a page not of a dictionary: no writer the judge has writes them)
+    ("column", "                most = h[1] - 4;", "                most = h[1] - 40;"),
+    ("column", "    if meta.of(m, c, 2) != 6 || meta.chunk(m, g, c, 9) != 1 || at < 0 {", "    if meta.chunk(m, g, c, 9) != 1 || at < 0 {"),
     # dictionary indexes (reader.open_bare, 2): each is noticed by the judge's `bared`
     ("column", "                if indexed {\n                    values[cell / 3] = k;", "                if false {\n                    values[cell / 3] = k;"),
     ("column", "                    values[cell / 3] = k;", "                    values[cell / 3] = 0;"),
@@ -106,6 +115,8 @@ def main():
                 b = subprocess.run([cancho, "build"] + sorted(glob.glob(d + "/*.cho")) + [os.path.join(root, "tests", "range.cho"), "--std", "-o", os.path.join(d, "range")], capture_output=True, text=True)
             if not b.returncode:
                 b = subprocess.run([cancho, "build"] + sorted(glob.glob(d + "/*.cho")) + [os.path.join(root, "tests", "bare.cho"), "--std", "-o", os.path.join(d, "bare")], capture_output=True, text=True)
+            if not b.returncode:
+                b = subprocess.run([cancho, "build"] + sorted(glob.glob(d + "/*.cho")) + [os.path.join(root, "tests", "stats.cho"), "--std", "-o", os.path.join(d, "stats")], capture_output=True, text=True)
             if b.returncode:
                 print("FAILS  %s: %r does not build: %s" % (module, new, (b.stdout + b.stderr)[:300]))
                 bad += 1

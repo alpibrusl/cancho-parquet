@@ -41,6 +41,7 @@ jobs:
           pip install pyarrow==24.0.0 duckdb==1.5.6
           cancho build src/*.cho tests/range.cho --std -o build/range
           cancho build src/*.cho tests/bare.cho --std -o build/bare
+          cancho build src/*.cho tests/stats.cho --std -o build/stats
           TRIES=1000 python3 tests/judge.py build/pq2csv
 
       - name: PyArrow and DuckDB read back what csv2pq wrote

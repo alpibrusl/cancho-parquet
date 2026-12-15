@@ -10,6 +10,8 @@ module parquet.reader;
 //     open_at(heap, m, which, g, first, count)   `count` of them, from row `first` of row group `g`
 //     open_bare(heap, m, which, bare)   some columns as integers (1) or with dictionary indexes (2)
 //     open_bare_groups(heap, m, which, bare, from, to)   the same, of row groups `from` to `to` - 1
+//     longest(heap, file, m, g, c)  the most bytes a text value of column c of row group g can have, or -1
+//     meta.chunk(m, g, c, 4..9)     the statistics of column c of row group g (meta.wide())
 //     next(heap, file, m, rows)     the next rows: how many, then cell(rows, row, i) and is_null(rows, row, i)
 
 import parquet.column;
@@ -185,6 +187,12 @@ pub fn open_bare[&h, &m, &w, &b](heap: &!h Heap, m: &m meta.Meta, which: &w [int
 }
 
 // `open_bare` for the rows of row groups `from` to `to` - 1 alone (for a program that reads row groups on threads of its own).
+// The most bytes a value of column `c` of row group `g` can have, or -1 (`column.longest`): for a program that passes over a
+// row group by its statistics and must know that none of its rows was too long.
+pub fn longest[&h, &f, &m](heap: &!h Heap, file: &!f File, m: &m meta.Meta, g: int, c: int) -> [heap, file_read] int {
+    return column.longest(heap, file, m, g, c);
+}
+
 pub fn open_bare_groups[&h, &m, &w, &b](heap: &!h Heap, m: &m meta.Meta, which: &w [int], bare: &b [int], from: int, to: int) -> [heap] Rows {
     // (a group past the file's last has no rows: `next` finds none there, as for `open_at`)
     let Rows { columns, text, cells, values, raw, wanted, group, left, stride, weight, fault_in, last, skip, limit } = open_bare(heap, m, which, bare);

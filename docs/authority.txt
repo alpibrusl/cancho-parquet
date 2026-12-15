@@ -11,7 +11,7 @@ never touches
     signals
     other programs
     foreign code
-provably pure (129 of 249)
+provably pure (130 of 252)
     bad
     bare_kind
     base
@@ -123,6 +123,7 @@ provably pure (129 of 249)
     size_of
     stamp
     starts_with
+    stat_value
     state
     table_size
     tag

@@ -449,6 +449,79 @@ def bared(prog, d):
              apart is None, apart)
 
 
+def stated(prog, d):
+    """What `meta.chunk` says of a column chunk's statistics, and `reader.longest` (tests/stats.cho, built beside pq2csv as
+    `stats`): a column of INT32 or INT64 that is not an unsigned one of 64 bits has its least and its most value as
+    `reader.open_bare` gives them, counted here from the table itself, and its nulls, whenever its writer wrote statistics, and
+    none when it did not; and a column of text or bytes is never longer than `longest` says, which is said for a column whose
+    every data page is of its dictionary."""
+    tool = os.path.join(os.path.dirname(prog), "stats")
+    path = os.path.join(d, "s.parquet")
+    rng = random.Random(9)
+    t = made(rng, 600, 0.15).drop(["pair"])
+    t = t.append_column("none", pa.array([None] * 600, pa.int64()))
+    # one value in every row: a dictionary of one value, whose page is that value and its length, and no more
+    t = t.append_column("same", pa.array(["y" * 50] * 600))
+    epoch = dt.date(1970, 1, 1)
+
+    def integer(v, ty):
+        if pa.types.is_decimal(ty):
+            return int(v.scaleb(ty.scale))
+        if pa.types.is_date(ty):
+            return (v - epoch).days
+        if pa.types.is_time(ty) or pa.types.is_timestamp(ty):
+            return None
+        return int(v)
+
+    for codec, version, dictionary, stats, most in (("none", "1.0", True, True, None), ("snappy", "2.0", True, True, None), ("gzip", "1.0", False, True, None),
+                                                   ("snappy", "2.0", True, False, None), ("none", "1.0", True, True, 200)):
+        pq.write_table(t, path, compression=codec, data_page_version=version, use_dictionary=dictionary, store_decimal_as_integer=True, write_statistics=stats,
+                       data_page_size=4096 if most is None else 100, row_group_size=200, **({} if most is None else {"dictionary_pagesize_limit": most, "write_batch_size": 10}))
+        md = pq.ParquetFile(path).metadata
+        code, out, err = run(tool, [path])
+        lines = out.split(b"\n")
+        wrong = None if lines[-2:] == [b"status 0", b""] and len(lines) - 2 == md.num_row_groups * md.num_columns else ("the lines", len(lines), out[-80:])
+        known = bounded_text = 0
+        for line in lines[:-2] if wrong is None else []:
+            g, c, k, least, most_v, nulls, longest = [int(x) for x in line.split(b" ")]
+            meta = md.row_group(g).column(c)
+            f = t.schema.field(meta.path_in_schema)
+            cells = t.column(meta.path_in_schema).slice(g * 200, 200)
+            present = [v for v in cells.to_pylist() if v is not None] if not (pa.types.is_time(f.type) or pa.types.is_timestamp(f.type)) else None
+            if pa.types.is_time(f.type) or pa.types.is_timestamp(f.type):
+                ints = [v for v in cells.cast(pa.int64() if f.type.bit_width == 64 else pa.int32()).to_pylist() if v is not None]
+            else:
+                ints = None
+            integral = meta.physical_type in ("INT32", "INT64") and not (pa.types.is_unsigned_integer(f.type) and f.type.bit_width == 64)
+            if stats and integral and cells.null_count < len(cells):
+                values = ints if ints is not None else [integer(v, f.type) for v in present]
+                if (k, least, most_v) != (1, min(values), max(values)) and wrong is None:
+                    wrong = (meta.path_in_schema, g, "least and most", (k, least, most_v), (min(values), max(values)))
+                known += 1
+            elif k != 0 and not (stats and integral) and wrong is None:
+                wrong = (meta.path_in_schema, g, "a least and most where none is known", k)
+            if stats and nulls != cells.null_count and wrong is None:
+                wrong = (meta.path_in_schema, g, "nulls", nulls, cells.null_count)
+            if not stats and nulls != -1 and wrong is None:
+                wrong = (meta.path_in_schema, g, "nulls not written", nulls)
+            if longest < -1 and wrong is None:
+                wrong = (meta.path_in_schema, g, "a longest that is no length", longest)
+            if meta.physical_type == "BYTE_ARRAY" and longest >= 0:
+                bounded_text += 1
+                size = max([len(v.encode() if isinstance(v, str) else v) for v in present] or [0])
+                if size > longest and wrong is None:
+                    wrong = (meta.path_in_schema, g, "a value longer than said", size, longest)
+            if meta.physical_type != "BYTE_ARRAY" and longest != -1 and wrong is None:
+                wrong = (meta.path_in_schema, g, "a longest of a column not of text", longest)
+        if wrong is None and stats and known == 0:
+            wrong = "no column's least and most was checked"
+        if wrong is None and dictionary and most is None and bounded_text == 0:
+            wrong = "no column of text was given its longest"
+        held("%s, version %s, %s%s%s: the statistics of a chunk are its cells', and no value is longer than `longest` says" % (
+            codec, version, "dictionaries" if dictionary else "plain", "" if stats else ", no statistics written", "" if most is None else ", a dictionary given up"),
+            wrong is None, wrong)
+
+
 def generated(prog, d):
     rng = random.Random(1)
     path = os.path.join(d, "t.parquet")
@@ -747,6 +820,7 @@ def main():
             threaded(prog, d)
             ranges(prog, d)
             bared(prog, d)
+            stated(prog, d)
             refused(prog, d)
             exact(prog, d)
             damaged(prog, d, int(os.environ.get("TRIES", "300")))

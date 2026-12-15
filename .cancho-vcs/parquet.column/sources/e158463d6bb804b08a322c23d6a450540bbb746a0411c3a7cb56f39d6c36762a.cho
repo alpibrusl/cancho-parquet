@@ -260,6 +260,37 @@ pub fn bytes_at[&h, &f](heap: &!h Heap, file: &!f File, b: buffer.Buffer, at: in
     return (out, got == n);
 }
 
+// The most bytes a value of column `c` of row group `g` can have, or -1 when that is not known: a column of text or bytes
+// (BYTE_ARRAY) whose every data page is of a dictionary's indexes (`meta.wide()`, [9]) has no value longer than its dictionary
+// page's data, less a value's 4 bytes of length. One page header is read; nothing is decompressed.
+pub fn longest[&h, &f, &m](heap: &!h Heap, file: &!f File, m: &m meta.Meta, g: int, c: int) -> [heap, file_read] int {
+    let at = meta.chunk(m, g, c, 8);
+    if meta.of(m, c, 2) != 6 || meta.chunk(m, g, c, 9) != 1 || at < 0 {
+        return 0 - 1;
+    }
+    var n = meta.chunk(m, g, c, 2) + meta.chunk(m, g, c, 3) - at;
+    if n > 256 {
+        n = 256;
+    }
+    var most = 0 - 1;
+    let (b, whole) = bytes_at(heap, file, buffer.empty(heap, 256), at, n);
+    var held = b;
+    if whole && n > 0 {
+        region r {
+            let h = alloc_slice[r](11, 0);
+            var good = false;
+            borrow held as &hr in {
+                good = header(buffer.bytes(hr), h);
+            }
+            if good && h[0] == 2 && h[1] >= 4 {
+                most = h[1] - 4;
+            }
+        }
+    }
+    buffer.drop(heap, held);
+    return most;
+}
+
 // A page's header, into h: [0] its type, [1] and [2] its data's bytes before and after compression, [3] its CRC or -1, [4]
 // its values, [5] their encoding, [6] the levels' encoding, [7] and [8] the bytes of a version 2 page's definition and
 // repetition levels, [9] 1 if its values are compressed, [10] the header's own bytes.
