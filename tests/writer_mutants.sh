@@ -145,7 +145,9 @@ tools/csv2pq.cho	if took[0] == 1 && p[4] == took[1] {	if took[0] == 1 {
 tools/csv2pq.cho	took[2] = took[2] + p[6];	took[2] = took[2];
 tools/csv2pq.cho	took[1] = p[5];	took[1] = p[4];
 tools/csv2pq.cho	took[4] = took[4] + 1;	took[4] = took[4] + 2;
-tools/csv2pq.cho	if len(data) > room || len(rows)	if len(rows)
+tools/csv2pq.cho	} else if len(data) > room {	} else if false {
+tools/csv2pq.cho	} else if p[7] == 10 {	} else if false {
+tools/csv2pq.cho	if (p[7] == 0 || p[7] == 10) && p[9] > took[6] {	if p[7] == 0 && p[9] > took[6] {
 tools/csv2pq.cho	line = line + lines;	line = line;
 tools/csv2pq.cho	if n < 1 || n > 64 {	if n < 1 || n > 65 {
 tools/csv2pq.cho	base = base + lines;	base = base;
@@ -155,6 +157,9 @@ MUTANTS
 # lengths compared before its bytes (a value of eight bytes is never another of four in one column). And with threads: a
 # range that begins a byte early or late, which is never taken and is read again in the next wave; csv2pq with one thread where
 # more were asked; and the checks of a range of more row groups than a thread hands back, and of the file's end, without
-# which it would not end.
+# which it would not end. A range whose groups are more than its thread's slot and which is read again here and not in the next
+# wave, and the codec's first slot: both are only slower. And what changes only memory: the room a range's rows are given
+# ahead, which written.py's ceilings notice on Linux (`return given;` in `expected` takes four threads from 151 MB to 186),
+# and a slot's size, which takes sixteen threads from 1.25 GB to 0.86 GB on macOS and from 585 MB to 637 MB on Linux.
 [ "${1:-}" = --check ] && [ $failed = 0 ] && echo "$n mutants apply"
 exit $failed

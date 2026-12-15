@@ -504,6 +504,11 @@ fn cut[&h, &f, &t](heap: &!h Heap, file: &!f File, types: &t [byte], given: writ
     var place = start;
     var end = start;
     var going = !failed && !eof;
+    var made = 0;
+    borrow w as &ww in {
+        made = len(writer.rows_of(ww));
+    }
+    var check = first_check();
     while going {
         var n = 0;
         borrow mut part as &!p in {
@@ -539,6 +544,10 @@ fn cut[&h, &f, &t](heap: &!h Heap, file: &!f File, types: &t [byte], given: writ
                 going = false;
             } else {
                 place = place + n;
+                if place - start >= check && at.status == 0 {
+                    w = expected(heap, w, made, place - start, stop + 1 - start);
+                    check = 2 * check;
+                }
             }
             going = going && at.status == 0;
         }
@@ -561,6 +570,40 @@ fn cut[&h, &f, &t](heap: &!h Heap, file: &!f File, types: &t [byte], given: writ
     buffer.drop(heap, part);
     buffer.drop(heap, b);
     return (w, said, start, end, at.line - 1, status, eof);
+}
+
+// How far into a range its rows held first say how much room the whole range wants, and then again at twice as far, and so on.
+fn first_check() -> [] int {
+    return 1048576;
+}
+
+// Room for a range's rows, `whole` bytes of CSV, as the `done` bytes read so far say, an eighth more: so that a writer's values
+// are not held in the power of two over them. Nothing if a row group was made in the range already.
+fn expected[&h](heap: &!h Heap, given: writer.Writer, made: int, done: int, whole: int) -> [heap] writer.Writer {
+    var size = 0;
+    var many = 0;
+    var groups = 0;
+    borrow given as &g in {
+        let (s, m) = writer.held(g);
+        size = s;
+        many = m;
+        groups = len(writer.rows_of(g));
+    }
+    if groups != made || done <= 0 || done >= whole {
+        return given;
+    }
+    let most = writer.most_group();
+    var bytes_wanted = size / done * whole + size % done * whole / done;
+    bytes_wanted = bytes_wanted + bytes_wanted / 8 + 65536;
+    var cells_wanted = many / done * whole + many % done * whole / done;
+    cells_wanted = cells_wanted + cells_wanted / 8 + 1024;
+    if bytes_wanted > most {
+        bytes_wanted = most;
+    }
+    if cells_wanted > most / 8 {
+        cells_wanted = most / 8;
+    }
+    return writer.expect(heap, given, bytes_wanted, cells_wanted);
 }
 
 fn convert[&h, &i, &f, &n, &t](heap: &!h Heap, io: &!i Io, file: &!f File, name: &n [byte], types: &t [byte], codec: int) -> [heap, io_write, err_write, file_read] int {
@@ -611,7 +654,7 @@ res struct Job {
 }
 
 // `par`: [0] where the range may begin, [1] 1 if exactly there, [2] the byte its last row ends at or after, [3] the codec;
-// then the answer, [4] where it began, [5] where it ended, [6] its lines, [7] its status, 9 if its groups did not fit,
+// then the answer, [4] where it began, [5] where it ended, [6] its lines, [7] its status, 9 if its groups were too many and 10 if their bytes did not fit,
 // [8] 1 at the file's end, [9] the slot's bytes, [10] its row groups; then `most_groups()` ints, each group's rows, and
 // their chunks' ints.
 fn head_ints() -> [] int {
@@ -649,8 +692,11 @@ fn work[&r](j: &!r Job) -> [heap, file_read] int {
             let data = writer.bytes(ww);
             let rows = writer.rows_of(ww);
             let chunks = writer.chunks_of(ww);
-            if len(data) > room || len(rows) > most_groups() {
+            if len(rows) > most_groups() {
                 st = 9;
+            } else if len(data) > room {
+                st = 10;
+                used = len(data);
             } else {
                 copy_into(contents(j.slot)[0..len(data)], data);
                 used = len(data);
@@ -685,14 +731,15 @@ fn work[&r](j: &!r Job) -> [heap, file_read] int {
 }
 
 // What the threads have done, as they are taken in the order of their ranges: [0] 1 while they are taken, [1] where the last
-// taken ended, [2] the lines before it, [3] the status, [4] the ranges taken, [5] 1 at the file's end.
+// taken ended, [2] the lines before it, [3] the status, [4] the ranges taken, [5] 1 at the file's end; and [6] the most bytes
+// a range's row groups had, of those made so far.
 fn took_size() -> [] int {
-    return 6;
+    return 7;
 }
 
 // Jobs n - 1 - k down to 0, the deepest first: make the job, start its thread, make the others, join it, and take its row
 // groups into `given` if every range before was taken and it begins where the last ended. Writes what was taken.
-fn fan[&p, &i, &g, &n, &t, &l, &k](parent: &!p Heap, io: &!i Io, fs: &g Fs(""), name: &n [byte], types: &t [byte], given: writer.Writer, plans: &!l [int], took: &!k [int], k: int, n: int, slot: int) -> [heap, conc, file_read, fs_read(""), io_write, err_write] writer.Writer {
+fn fan[&p, &i, &g, &n, &t, &l, &k](parent: &!p Heap, io: &!i Io, fs: &g Fs(""), name: &n [byte], types: &t [byte], given: writer.Writer, plans: &!l [int], took: &!k [int], k: int, n: int, room: int) -> [heap, conc, file_read, fs_read(""), io_write, err_write] writer.Writer {
     if k >= n {
         return given;
     }
@@ -704,7 +751,7 @@ fn fan[&p, &i, &g, &n, &t, &l, &k](parent: &!p Heap, io: &!i Io, fs: &g Fs(""), 
                 took[0] = 0;
                 took[3] = complain(parent, io, "parquet.read-failed", name, 0, "", "the file could not be read");
             }
-            return fan(parent, io, fs, name, types, w, plans, took, k + 1, n, slot);
+            return fan(parent, io, fs, name, types, w, plans, took, k + 1, n, room);
         }
         Opened::Ok(file) => {
             var width = 0;
@@ -717,7 +764,7 @@ fn fan[&p, &i, &g, &n, &t, &l, &k](parent: &!p Heap, io: &!i Io, fs: &g Fs(""), 
                 names = boxed_bytes(parent, writer.names_of(ww));
                 cols = boxed_ints(parent, writer.columns_of(ww));
             }
-            var job2 = Job { heap: fork_heap(parent), file: file, types: boxed_bytes(parent, types), names: names, columns: cols, par: box_slice(parent, par_size(width), 0), slot: box_slice(parent, slot, byte_of(0)) };
+            var job2 = Job { heap: fork_heap(parent), file: file, types: boxed_bytes(parent, types), names: names, columns: cols, par: box_slice(parent, par_size(width), 0), slot: box_slice(parent, room, byte_of(0)) };
             borrow mut job2 as &!kj in {
                 var i = 0;
                 while i < 4 {
@@ -728,7 +775,7 @@ fn fan[&p, &i, &g, &n, &t, &l, &k](parent: &!p Heap, io: &!i Io, fs: &g Fs(""), 
             borrow mut job2 as &!kj in {
                 let body = work;
                 let thread = spawn(kj, body);
-                w = fan(parent, io, fs, name, types, w, plans, took, k + 1, n, slot);
+                w = fan(parent, io, fs, name, types, w, plans, took, k + 1, n, room);
                 join(thread);
             }
             let Job { heap, file, types, names, columns, par, slot } = job2;
@@ -737,10 +784,13 @@ fn fan[&p, &i, &g, &n, &t, &l, &k](parent: &!p Heap, io: &!i Io, fs: &g Fs(""), 
             borrow par as &pr in {
                 borrow slot as &sr in {
                     let p = contents(pr);
+                    if (p[7] == 0 || p[7] == 10) && p[9] > took[6] {
+                        took[6] = p[9];
+                    }
                     if took[0] == 1 && p[4] == took[1] {
                         if p[7] == 0 {
                             w = writer.adopt(parent, w, p[head_ints()..head_ints() + p[10]], p[head_ints() + most_groups()..head_ints() + most_groups() + p[10] * writer.chunk_ints(width)], contents(sr)[0..p[9]]);
-                        } else if p[7] == 9 {
+                        } else if p[7] == 9 || p[7] == 10 && room >= slot_bytes() {
                             // more than a slot: read again here
                             borrow mut fh as &!fr in {
                                 borrow types as &tr in {
@@ -749,6 +799,9 @@ fn fan[&p, &i, &g, &n, &t, &l, &k](parent: &!p Heap, io: &!i Io, fs: &g Fs(""), 
                                     buffer.drop(parent, said);
                                 }
                             }
+                        } else if p[7] == 10 {
+                            // more than the slot: read in the next wave, in slots as large as it wants
+                            took[0] = 0;
                         } else {
                             took[0] = 0;
                             took[3] = say(parent, io, name, contents(sr)[0..p[9]], took[2]);
@@ -800,10 +853,26 @@ fn boxed_ints[&h, &b](heap: &!h Heap, b: &b [int]) -> [heap] Box[[int]] {
     return x;
 }
 
-// A slot: two ranges' bytes, as a row group's values may be more than its CSV when they are not compressed. Groups that are
-// more are made again by the program itself.
+// The largest slot: two ranges' bytes, as a row group's values may be more than its CSV when they are not compressed. Groups
+// that are more are made again by the program itself.
 fn slot_bytes() -> [] int {
     return 2 * range_bytes();
+}
+
+// The slot of a thread: a quarter more than the most bytes a range's groups had so far, and before any, half a range's
+// compressed and one and a half not. A range whose groups are more is read again in the next wave, in larger slots.
+fn slot_for(codec: int, most: int) -> [] int {
+    var room = most + most / 4 + 65536;
+    if most == 0 {
+        room = range_bytes() / 2;
+        if codec == 0 {
+            room = 3 * range_bytes() / 2;
+        }
+    }
+    if room > slot_bytes() {
+        room = slot_bytes();
+    }
+    return room;
 }
 
 fn in_threads[&h, &i, &g, &f, &n, &t](heap: &!h Heap, io: &!i Io, fs: &g Fs(""), file: &!f File, name: &n [byte], types: &t [byte], codec: int, threads: int) -> [heap, io_write, err_write, file_read, conc, fs_read("")] int {
@@ -841,7 +910,8 @@ fn in_threads[&h, &i, &g, &f, &n, &t](heap: &!h Heap, io: &!i Io, fs: &g Fs(""),
         }
         borrow mut plans as &!pw in {
             borrow mut took as &!tw in {
-                w = fan(heap, io, fs, name, types, w, contents(pw), contents(tw), 0, threads, slot_bytes());
+                let t = contents(tw);
+                w = fan(heap, io, fs, name, types, w, contents(pw), t, 0, threads, slot_for(codec, t[6]));
             }
         }
         borrow took as &tr in {

@@ -470,3 +470,58 @@ fn test_a_part_adopted[&h](heap: &!h Heap) -> [heap] int {
     writer.drop(heap, left);
     return 0;
 }
+
+// Room made ahead for the rows to come changes nothing in what is written, before rows and among them, larger than what is
+// held and smaller.
+fn test_room_expected[&h](heap: &!h Heap) -> [heap] int {
+    var a = writer.open(heap, writer.codec_of("snappy"));
+    var b = writer.open(heap, writer.codec_of("snappy"));
+    a = column(heap, a, "n", "int64", true, 0);
+    a = column(heap, a, "t", "text", true, 0);
+    b = column(heap, b, "n", "int64", true, 0);
+    b = column(heap, b, "t", "text", true, 0);
+    b = writer.expect(heap, b, 1, 1);
+    borrow b as &r in {
+        let (size, cells) = writer.held(r);
+        test.assert_eq(size, 0);
+        test.assert_eq(cells, 0);
+    }
+    var i = 0;
+    while i < 3000 {
+        if i == 7 {
+            b = writer.expect(heap, b, 200000, 5000);
+        }
+        if i == 2000 {
+            b = writer.expect(heap, b, 10, 10);
+        }
+        a = given(heap, a, "12345", 0);
+        b = given(heap, b, "12345", 0);
+        let (na, wa) = writer.null(heap, a);
+        test.assert_eq(wa, 0);
+        a = na;
+        let (nb, wb) = writer.null(heap, b);
+        test.assert_eq(wb, 0);
+        b = nb;
+        i = i + 1;
+    }
+    borrow b as &r in {
+        let (size, cells) = writer.held(r);
+        test.assert_eq(size, 8 * 3000);
+        test.assert_eq(cells, 2 * 3000);
+    }
+    a = given(heap, a, "1", 0);
+    b = given(heap, b, "1", 0);
+    a = given(heap, a, "x", 0);
+    b = writer.expect(heap, b, 400000, 9000);
+    b = given(heap, b, "x", 0);
+    a = finished(heap, a, 0);
+    b = finished(heap, b, 0);
+    borrow a as &ra in {
+        borrow b as &rb in {
+            test.assert(bytes.equal(writer.bytes(ra), writer.bytes(rb)));
+        }
+    }
+    writer.drop(heap, a);
+    writer.drop(heap, b);
+    return 0;
+}
