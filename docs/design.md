@@ -88,8 +88,9 @@ A refusal about a column stops only a read that asks for that column.
 - **A row group is the rows of 16 MB of CSV** (`csv2pq`): those that end in the next 16 MB after the last group's. So it is
   the same with one thread or many, and a thread can make one. Within one, a row group is also written once its cells, and 8
   bytes for each, are 64 MB; a cell is at most 64 MB. The rows are held as plain values, one row after another, and gathered
-  a column at a time. The buffers double as they grow, so one thread takes about 130 MB, and more only for a row that is
-  long by itself.
+  a column at a time. A range's rows held after 1, 2, 4 and 8 MB of it say how much room the whole range wants, and the
+  writer makes that room then, an eighth more (`writer.expect`): the buffers would otherwise double as they grow, to the power
+  of two over what they hold. One thread takes about 55 MB, and more only for a row that is long by itself.
 - **The file has no footer until `finish`.** A program that stops half way has written something no reader accepts.
 - A page is at most 1 MB of values unless one value is longer. A null and a boolean count as a byte, which bounds a page's rows
   at a million.
@@ -115,8 +116,14 @@ by where they land (`writer.part`, `writer.adopt`), and writes the footer.
 - **A fault is said as one thread says it.** A thread does not write: it gives its complaint as data, with its line counted
   from its own start, and the program adds the lines of the ranges before. The first range that was taken and complains
   is the first fault in the file.
-- **A slot is 32 MB**, twice a range, because values that are not compressed can be more than their CSV. A range whose row
-  groups are more, or are more than four, is made by the program itself.
+- **A slot is a quarter more than the most bytes a range's row groups have had so far**, and before any, 8 MB compressed and
+  24 MB not. A range whose groups are more than its slot is read again in the next wave, in slots that fit it. A slot is at
+  most 32 MB, twice a range, because values that are not compressed can be more than their CSV; a range whose groups are
+  more than that, or are more than four, is made by the program itself. With Snappy a thread's slot is about 4 MB for
+  16 MB of CSV, where it was 32 MB. That matters on macOS, whose `malloc` writes zeros into a block it hands out again:
+  sixteen threads take 0.86 GB there where they took 1.25 GB. Linux's maps a large block afresh, so a slot nothing was
+  written in took nothing, and a small one is reused: there they take 637 MB, where they took 585. Most of a thread's memory
+  is its range's rows, held as plain values.
 
 ### Reading
 

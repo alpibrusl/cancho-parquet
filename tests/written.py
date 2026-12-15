@@ -77,6 +77,11 @@ def groups_of(csv):
     return groups
 
 
+# The most memory, in MB, of `bounded`'s writing by one thread and by four. On Linux they were 58 and 186 before a range's
+# room was made ahead, and are 52 and 151; macOS's vary by more than that from run to run, so there they only bound it.
+CEILING = (62, 170) if sys.platform.startswith("linux") else (100, 400)
+
+
 # The thread counts that must write what one thread does.
 THREADS = (2, 5)
 
@@ -85,6 +90,40 @@ def threads_agree(to, args):
     """The status, bytes and line on standard error with one thread, if 2, 3 and 7 give the same, else what differs."""
     got = [run(to, ["--threads", str(n)] + args) for n in (1, 2, 3, 7)]
     return got[0] if all(g == got[0] for g in got) else ("other with threads", [(g[0], len(g[1]), g[2][:100]) for g in got])
+
+
+def bounded(to, d):
+    """The memory of 100 MB of CSV written by one thread and by four: what a range's rows hold is about what they need, and a
+    thread's slot about what its row groups do. Before the other tests, as a child's peak starts at what its parent holds."""
+    csv = os.path.join(d, "wide.csv")
+    with open(csv, "w") as f:
+        f.write("id,status,bytes,path,ratio,agent\n")
+        for k in range(0, 1_250_000, 10_000):
+            f.write("".join("%d,%d,%d,/p/%d,%r,user agent number %d\n" % (i, i * 919 % 1000, i * 4729, i, i / 7, i) for i in range(k, k + 10_000)))
+    types = ["--types", "id=int64,status=int32,bytes=int64,path=text,ratio=double,agent=text"]
+    for n, most in ((1, CEILING[0]), (4, CEILING[1])):
+        code, used = weighed([to] + types + ["--codec", "snappy", "--threads", str(n), csv])
+        held("%d MB of CSV by %d thread%s, in under %d MB (%d)" % (os.path.getsize(csv) >> 20, n, "s" * (n > 1), most, used), code == 0 and used < most, (code, used))
+
+
+# A small Python that runs a program, its output to nowhere, and says its status and the most memory it had. On Linux a child
+# of this one would start at the most this one has had.
+WEIGH = """import os, sys
+pid = os.fork()
+if pid == 0:
+    out = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(out, 1)
+    os.dup2(out, 2)
+    os.execv(sys.argv[1], sys.argv[1:])
+_, status, used = os.wait4(pid, 0)
+print(os.waitstatus_to_exitcode(status), used.ru_maxrss // (1 << 20 if sys.platform == "darwin" else 1 << 10))
+"""
+
+
+def weighed(args):
+    """A program's status and the most memory it had, in MB."""
+    code, out, said = run(sys.executable, ["-c", WEIGH] + args)
+    return tuple(int(x) for x in out.split()) if code == 0 else (None, said)
 
 
 def threaded(to, back, d):
@@ -115,6 +154,12 @@ def threaded(to, back, d):
     with open(csv, "w") as f:
         f.write("a,b\n" + "".join('%d,"%s"\n' % r for r in rows))
     wrote(rows, ["--codec", "none", "--types", "a=int64"], "a row more than a thread holds")
+    # ranges that compress well and then not at all: a thread's groups are more than the slot the ones before asked for, and
+    # are made again in a larger one
+    rows = [(i, "a" * 90) for i in range(520_000)] + [(i, rng.randbytes(45).hex()) for i in range(520_000, 1_040_000)]
+    with open(csv, "w") as f:
+        f.write("a,b\n" + "".join("%d,%s\n" % r for r in rows))
+    wrote(rows, ["--codec", "snappy", "--types", "a=int64"], "ranges that compress less than the ones before")
     # 1,000 columns of nulls: 16 MB of them are two row groups and more
     names = ["c%d" % i for i in range(1000)]
     with open(csv, "w") as f:
@@ -236,6 +281,7 @@ def main():
     to, back = (os.path.abspath(x) for x in sys.argv[1:3])
     rng = random.Random(3)
     with tempfile.TemporaryDirectory() as d:
+        bounded(to, d)
         for codec in ("gzip", "none", "snappy"):
             wrong = None
             for rows, nulls in ((0, 0.5), (1, 0.0), (1, 1.0), (7, 0.5), (8, 0.5), (9, 0.5), (3000, 0.0), (3000, 0.2), (3001, 0.9), (500, 1.0)):

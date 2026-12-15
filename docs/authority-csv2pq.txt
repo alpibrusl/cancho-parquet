@@ -11,7 +11,7 @@ never touches
     signals
     other programs
     foreign code
-provably pure (127 of 214)
+provably pure (130 of 221)
     abs
     addable
     alike
@@ -52,6 +52,7 @@ provably pure (127 of 214)
     equal
     exact_pow10
     find
+    first_check
     floating
     found
     four
@@ -59,6 +60,7 @@ provably pure (127 of 214)
     hash
     hash3
     head_ints
+    held
     in_range
     integer
     is_digit
@@ -105,6 +107,7 @@ provably pure (127 of 214)
     size
     size$int
     slot_bytes
+    slot_for
     slow_decimal
     spec
     stamp

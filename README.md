@@ -55,9 +55,9 @@ Spark 3 asks what calendar a file it did not write used for dates before 1582 an
 `spark.sql.parquet.datetimeRebaseModeInRead=CORRECTED`.
 
 `csv2pq --threads N` makes the row groups in N threads, up to 64, and writes the same file as one thread. On the same
-machine, 260 MB of CSV, 5 million rows of seven columns, becomes 86 MB of Parquet with Snappy in 2.5 s with one thread and
-0.30 s with sixteen, or 60 MB with gzip in 4.7 s and 0.53 s. DuckDB 1.5.6 writes 104 MB in 1.4 s and 0.22 s, or 63 MB in
-7.9 s and 0.81 s. One thread takes about 125 MB of memory, and sixteen 1.7 GB, where DuckDB takes 1.0 GB.
+machine, 260 MB of CSV, 5 million rows of seven columns, becomes 86 MB of Parquet with Snappy in 2.6 s with one thread and
+0.26 s with sixteen, or 60 MB with gzip in 4.7 s and 0.46 s. DuckDB 1.5.6 writes 104 MB in 1.4 s and 0.22 s, or 63 MB in
+7.9 s and 0.81 s. One thread takes about 70 MB of memory, and sixteen 1.0 GB, as DuckDB does.
 
 ## As a library
 

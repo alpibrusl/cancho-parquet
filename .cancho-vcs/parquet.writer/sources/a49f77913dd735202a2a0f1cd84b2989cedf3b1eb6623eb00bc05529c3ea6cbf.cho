@@ -214,6 +214,59 @@ pub fn count[&w](w: &w Writer) -> [] int {
     return vec.size(w.columns) / wide();
 }
 
+// The rows held: their plain values' bytes and their cells.
+pub fn held[&w](w: &w Writer) -> [] (int, int) {
+    return (buffer.size(w.cells), vec.size(w.ends));
+}
+
+// Room for rows held up to `size` bytes of plain values and `cells` cells, made now in one step: a writer told how much is
+// coming holds that and not the next power of two over it.
+pub fn expect[&h](heap: &!h Heap, given: Writer, size: int, many: int) -> [heap] Writer {
+    let Writer { names, columns, cells, ends, groups, chunks, out, before, next, codec, finished } = given;
+    return Writer { names: names, columns: columns, cells: room_for(heap, cells, size), ends: marks_for(heap, ends, many), groups: groups, chunks: chunks, out: out, before: before, next: next, codec: codec, finished: finished };
+}
+
+fn room_for[&h](heap: &!h Heap, given: buffer.Buffer, size: int) -> [heap] buffer.Buffer {
+    var room = 0;
+    borrow given as &b in {
+        room = len(contents(b.held));
+    }
+    if size <= room {
+        return given;
+    }
+    var more = buffer.empty(heap, size);
+    borrow given as &b in {
+        more = buffer.append(heap, more, buffer.bytes(b));
+    }
+    buffer.drop(heap, given);
+    return more;
+}
+
+fn marks_for[&h](heap: &!h Heap, given: vec.Vec[int], many: int) -> [heap] vec.Vec[int] {
+    let Vec { held, used, fill } = given;
+    var room = 0;
+    borrow held as &k in {
+        room = len(contents(k));
+    }
+    if many <= room {
+        return vec.Vec { held: held, used: used, fill: fill };
+    }
+    var bigger = box_slice(heap, many, 0);
+    borrow mut bigger as &!g in {
+        borrow held as &k in {
+            let to = contents(g);
+            let from = contents(k);
+            var i = 0;
+            while i < used {
+                to[i] = from[i];
+                i = i + 1;
+            }
+        }
+    }
+    unbox_slice(heap, held);
+    return vec.Vec { held: bigger, used: used, fill: fill };
+}
+
 // The column the next cell is of.
 pub fn place[&w](w: &w Writer) -> [] int {
     return w.next;
