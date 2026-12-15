@@ -1,5 +1,6 @@
 performs
     args
+    conc
     err_write
     file_read
     fs_read("")
@@ -10,7 +11,7 @@ never touches
     signals
     other programs
     foreign code
-provably pure (121 of 228)
+provably pure (125 of 242)
     bad
     base
     boolean
@@ -38,6 +39,7 @@ provably pure (121 of 228)
     codec
     compare
     count
+    count_of
     crc32_finish
     crc32_of
     crc32_start
@@ -56,6 +58,7 @@ provably pure (121 of 228)
     equal
     exponent_of
     fault_column
+    first_range
     fixed
     floating
     floor_div
@@ -99,8 +102,10 @@ provably pure (121 of 228)
     order_of
     page
     plain
+    plan_size
     pow5_factor
     pow5bits
+    range_bytes
     readable
     repeated
     reversed
