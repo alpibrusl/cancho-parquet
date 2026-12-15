@@ -41,6 +41,7 @@ MUTANTS = [
     ("text", "if have <= scale {", "if have < scale {"),
     ("text", "julian - 2440588", "julian - 2440587"),
     ("meta", "e[7] = one;", "e[7] = 1;"),
+    ("meta", "            e[5] = 0;\n            e[7] = 1;", "            e[5] = 0;"),
     ("meta", "dictionary > 0 && dictionary < first", "dictionary > first"),
     ("meta", "if n > file - 12 {", "if n > file + 12 {"),
     ("reader", "codec < 0 || codec > 2", "codec < 0 || codec > 9"),
