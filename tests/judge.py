@@ -640,12 +640,14 @@ def main():
             held(path, d is None, d)
     else:
         with tempfile.TemporaryDirectory() as d:
+            # first: on Linux a program's most memory begins at what this one held when it started it, and the tables
+            # the others make are hundreds of MB
+            bounded(prog, d)
             generated(prog, d)
             threaded(prog, d)
             ranges(prog, d)
             refused(prog, d)
             exact(prog, d)
-            bounded(prog, d)
             damaged(prog, d, int(os.environ.get("TRIES", "300")))
     return 1 if bad else 0
 
