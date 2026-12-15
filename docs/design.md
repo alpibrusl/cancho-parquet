@@ -85,9 +85,11 @@ A refusal about a column stops only a read that asks for that column.
   the row. One that is refused was not added.
 - **Nothing is rounded.** Digits past a decimal's scale or a time's microsecond are refused unless they are zeros, a number
   past its type's range is refused, and a double is the one nearest to its decimal, refused if that is infinite.
-- **Memory has a bound.** A row group is written once its cells, and 8 bytes for each, are 64 MB; a cell is at most 64 MB. The
-  rows are held as plain values, one row after another, and gathered a column at a time. The buffers double as they grow, so
-  a process takes about 200 MB for a big file, and more only for a row that is long by itself.
+- **A row group is the rows of 16 MB of CSV** (`csv2pq`): those that end in the next 16 MB after the last group's. So it is
+  the same with one thread or many, and a thread can make one. Within one, a row group is also written once its cells, and 8
+  bytes for each, are 64 MB; a cell is at most 64 MB. The rows are held as plain values, one row after another, and gathered
+  a column at a time. The buffers double as they grow, so one thread takes about 130 MB, and more only for a row that is
+  long by itself.
 - **The file has no footer until `finish`.** A program that stops half way has written something no reader accepts.
 - A page is at most 1 MB of values unless one value is longer. A null and a boolean count as a byte, which bounds a page's rows
   at a million.
@@ -98,6 +100,25 @@ What a writer's caller can be told: `parquet.bad-column`, `parquet.bad-cell`, `p
 `parquet.too-large` (`src/fault.cho`).
 
 ## 6. Threads
+
+### Writing
+
+`csv2pq --threads N` reads the first line itself, then gives N ranges of the CSV at a time to N threads, each of which makes
+its range's row groups, compressed, in a slot of its own; the program puts them in the file in order, moving their places
+by where they land (`writer.part`, `writer.adopt`), and writes the footer.
+
+- **A range is the rows that end in 16 MB of the file**, counted from the first line's end: the rows from where the last
+  range ended to the first row end at or after the next 16 MB. A thread does not know where the last ended, so it begins
+  after the first end of a line it finds, and the program takes its groups only if that is where the range before ended. A
+  line end inside quotes is not: the thread's range is then read again, from the right place, in the next wave. So the
+  file is the same for any N, one included.
+- **A fault is said as one thread says it.** A thread does not write: it gives its complaint as data, with its line counted
+  from its own start, and the program adds the lines of the ranges before. The first range that was taken and complains
+  is the first fault in the file.
+- **A slot is 32 MB**, twice a range, because values that are not compressed can be more than their CSV. A range whose row
+  groups are more, or are more than four, is made by the program itself.
+
+### Reading
 
 `pq2csv --threads N` cuts the rows into ranges, each inside one row group, and gives N of them at a time to N threads. A
 thread has its own heap and its own handle of the file, reads the footer for itself, and makes its range's CSV into a slot

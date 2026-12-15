@@ -2,7 +2,7 @@ edition 9;
 
 // csv2pq -- a CSV as a Parquet file on standard output.
 //
-//     csv2pq [--types <name=type,...>] [--codec gzip|snappy|none] <file.csv> > <file.parquet>
+//     csv2pq [--types <name=type,...>] [--codec gzip|snappy|none] [--threads N] <file.csv> > <file.parquet>
 //
 // The first line names the columns. One that `--types` does not name is text; a type is one of `parquet.values`', and one
 // with `!` after it, `id=int64!`, has no nulls. An empty cell is a null and "" is an empty text, as `pq2csv` writes them.
@@ -10,6 +10,9 @@ edition 9;
 // Status 0; 1 if the file could not all be written; 2 if it was not called as above; 3 if the CSV could not be read or a
 // cell is not of its column's type, with one line on standard error that says which. After any but 0 what was written is
 // not a Parquet file, and every reader says so: its end is missing.
+//
+// With --threads N, N threads make the row groups, each of a range of the CSV, and the file is the same as with one; a
+// fault is said as with one, but what was written before it may be more or less. `docs/design.md` section 6 says how.
 
 import parquet.fault;
 import parquet.values;
@@ -18,7 +21,7 @@ import std.buffer;
 import std.bytes;
 
 fn usage[&i](io: &!i Io) -> [err_write] int {
-    write_err(io, "csv2pq [--types <name=type,...>] [--codec gzip|snappy|none] <file.csv>, with the types boolean, int32, int64, double, decimal(p,s), text, bytes, date, timestamp, datetime, and a ! after one for no nulls\n");
+    write_err(io, "csv2pq [--types <name=type,...>] [--codec gzip|snappy|none] [--threads N] <file.csv>, N 1 to 64, with the types boolean, int32, int64, double, decimal(p,s), text, bytes, date, timestamp, datetime, and a ! after one for no nulls\n");
     return 2;
 }
 
@@ -101,7 +104,7 @@ fn stranger[&t, &w](types: &t [byte], w: &w writer.Writer) -> [] &t [byte] {
     return types[0..0];
 }
 
-fn complain[&h, &i, &f, &n](heap: &!h Heap, io: &!i Io, tag: &static [byte], file: &f [byte], line: int, name: &n [byte], text: &static [byte]) -> [heap, err_write] int {
+fn complain[&h, &i, &t, &f, &n, &x](heap: &!h Heap, io: &!i Io, tag: &t [byte], file: &f [byte], line: int, name: &n [byte], text: &x [byte]) -> [heap, err_write] int {
     var b = buffer.append(heap, buffer.empty(heap, 256), tag);
     b = buffer.append(heap, b, ": ");
     b = buffer.append(heap, b, file);
@@ -120,6 +123,45 @@ fn complain[&h, &i, &f, &n](heap: &!h Heap, io: &!i Io, tag: &static [byte], fil
     return 3;
 }
 
+// A complaint, as data in `said`, for `say` to write: its tag, line (0 for none), column's name and text, each its length and
+// a colon before it. 3, the status it ends with.
+fn note[&h, &t, &n, &x](heap: &!h Heap, said: buffer.Buffer, tag: &t [byte], line: int, name: &n [byte], text: &x [byte]) -> [heap] (buffer.Buffer, int) {
+    var b = buffer.append(heap, buffer.push(heap, buffer.push_nat(heap, said, len(tag)), byte_of(':')), tag);
+    b = buffer.push(heap, buffer.push_nat(heap, b, line), byte_of(':'));
+    b = buffer.append(heap, buffer.push(heap, buffer.push_nat(heap, b, len(name)), byte_of(':')), name);
+    b = buffer.append(heap, buffer.push(heap, buffer.push_nat(heap, b, len(text)), byte_of(':')), text);
+    return (b, 3);
+}
+
+// The number before a colon at `at`, and where what follows it begins.
+fn number_at[&s](said: &s [byte], at: int) -> [] (int, int) {
+    var n = 0;
+    var i = at;
+    while i < len(said) && int_of(said[i]) != ':' {
+        n = n * 10 + int_of(said[i]) - '0';
+        i = i + 1;
+    }
+    return (n, i + 1);
+}
+
+// The complaint in `said`, if there is one, on standard error; its line `lines` later.
+fn say[&h, &i, &f, &s](heap: &!h Heap, io: &!i Io, file: &f [byte], said: &s [byte], lines: int) -> [heap, err_write] int {
+    if len(said) == 0 {
+        return 0;
+    }
+    let (n, a) = number_at(said, 0);
+    let tag = said[a..a + n];
+    let (told, b) = number_at(said, a + n);
+    var line = told;
+    if line > 0 {
+        line = line + lines;
+    }
+    let (m, c) = number_at(said, b);
+    let name = said[c..c + m];
+    let (k, d) = number_at(said, c + m);
+    return complain(heap, io, tag, file, line, name, said[d..d + k]);
+}
+
 // What has been read of the CSV, besides the cells.
 struct At {
     // 0 at a cell's first byte, 1 in one with no quotes, 2 inside quotes, 3 after a quote inside them, 4 after a \r
@@ -133,10 +175,13 @@ struct At {
     row: bool,
     // 0, or the status to end with
     status: int,
+    // the bytes of the part read, and whether that was up to the end of a row at or after the place asked
+    used: int,
+    stopped: bool,
 }
 
 // A cell is whole: a column's name in the first line, a value after it.
-fn cell[&h, &i, &f, &t, &c](heap: &!h Heap, io: &!i Io, file: &f [byte], types: &t [byte], given: writer.Writer, at: At, text: &c [byte], quoted: bool) -> [heap, err_write] (writer.Writer, int) {
+fn cell[&h, &t, &c](heap: &!h Heap, said: buffer.Buffer, types: &t [byte], given: writer.Writer, at: At, text: &c [byte], quoted: bool) -> [heap] (writer.Writer, buffer.Buffer, int) {
     if at.naming {
         let type = type_for(types, text);
         var why = 0;
@@ -151,16 +196,18 @@ fn cell[&h, &i, &f, &t, &c](heap: &!h Heap, io: &!i Io, file: &f [byte], types: 
             why = f;
         }
         if why != 0 {
-            return (w, complain(heap, io, fault.tag(why), file, at.began, text, fault.text(why)));
+            let (b, st) = note(heap, said, fault.tag(why), at.began, text, fault.text(why));
+            return (w, b, st);
         }
-        return (w, 0);
+        return (w, said, 0);
     }
     var first = false;
     borrow given as &g in {
         first = writer.place(g) == 0;
     }
     if first && at.row {
-        return (given, complain(heap, io, "csv", file, at.began, "", "a row of more cells than there are columns"));
+        let (b, st) = note(heap, said, "csv", at.began, "", "a row of more cells than there are columns");
+        return (given, b, st);
     }
     var w = given;
     var why = 0;
@@ -178,33 +225,43 @@ fn cell[&h, &i, &f, &t, &c](heap: &!h Heap, io: &!i Io, file: &f [byte], types: 
         why = f;
     }
     var status = 0;
+    var b = said;
     if why != 0 {
         borrow w as &g in {
-            status = complain(heap, io, fault.tag(why), file, at.began, writer.name(g, column), fault.text(why));
+            let (more, st) = note(heap, b, fault.tag(why), at.began, writer.name(g, column), fault.text(why));
+            b = more;
+            status = st;
         }
     }
-    return (w, status);
+    return (w, b, status);
 }
 
 // A row is whole.
-fn row_end[&h, &i, &f, &t](heap: &!h Heap, io: &!i Io, file: &f [byte], types: &t [byte], given: writer.Writer, at: At) -> [heap, err_write] (writer.Writer, int) {
+fn row_end[&h, &t](heap: &!h Heap, said: buffer.Buffer, types: &t [byte], given: writer.Writer, at: At) -> [heap] (writer.Writer, buffer.Buffer, int) {
     var status = 0;
+    var b = said;
     borrow given as &g in {
         if at.naming {
             let name = stranger(types, g);
             if len(name) > 0 {
-                complain(heap, io, "csv2pq", file, 0, name, "--types names a column that is not in the first line");
+                let (more, st) = note(heap, b, "csv2pq", 0, name, "--types names a column that is not in the first line");
+                b = more;
                 status = 2;
             }
         } else if writer.place(g) != 0 {
-            status = complain(heap, io, "csv", file, at.began, "", "a row of fewer cells than there are columns");
+            let (more, st) = note(heap, b, "csv", at.began, "", "a row of fewer cells than there are columns");
+            b = more;
+            status = st;
         }
     }
-    return (given, status);
+    return (given, b, status);
 }
 
-// One more part of the CSV. `part` is empty at its end.
-fn read[&h, &i, &f, &t, &p](heap: &!h Heap, io: &!i Io, file: &f [byte], types: &t [byte], given: writer.Writer, held: buffer.Buffer, from: At, part: &p [byte]) -> [heap, err_write] (writer.Writer, buffer.Buffer, At) {
+// One more part of the CSV, up to the end of the first row that ends at or after its byte `until`. `part` is empty at its end.
+// A complaint goes in `said`.
+fn read[&h, &t, &p](heap: &!h Heap, said: buffer.Buffer, types: &t [byte], given: writer.Writer, held: buffer.Buffer, from: At, part: &p [byte], until: int) -> [heap] (writer.Writer, buffer.Buffer, buffer.Buffer, At) {
+    var told = said;
+    var stopped = false;
     var w = given;
     var b = held;
     var state = from.state;
@@ -225,11 +282,15 @@ fn read[&h, &i, &f, &t, &p](heap: &!h Heap, io: &!i Io, file: &f [byte], types: 
         if !end {
             c = int_of(part[i]);
         }
-        let now = At { state: state, line: line, began: began, naming: naming, row: row, status: 0 };
+        let now = At { state: state, line: line, began: began, naming: naming, row: row, status: 0, used: 0, stopped: false };
         if state == 2 && end {
-            status = complain(heap, io, "csv", file, began, "", "a quote that is not closed");
+            let (b2, st) = note(heap, told, "csv", began, "", "a quote that is not closed");
+            told = b2;
+            status = st;
         } else if state == 4 && c != '\n' {
-            status = complain(heap, io, "csv", file, line, "", "a \\r with no \\n after it and no quotes around it");
+            let (b2, st) = note(heap, told, "csv", line, "", "a \\r with no \\n after it and no quotes around it");
+            told = b2;
+            status = st;
         } else if state == 2 {
             if c == '"' {
                 state = 3;
@@ -254,8 +315,9 @@ fn read[&h, &i, &f, &t, &p](heap: &!h Heap, io: &!i Io, file: &f [byte], types: 
         } else if c == ',' || c == '\n' || c == '\r' && state != 4 {
             if state != 4 {
                 borrow b as &r in {
-                    let (with, s) = cell(heap, io, file, types, w, now, buffer.bytes(r), state == 3);
+                    let (with, b2, s) = cell(heap, told, types, w, now, buffer.bytes(r), state == 3);
                     w = with;
+                    told = b2;
                     status = s;
                 }
                 borrow mut b as &!r in {
@@ -268,16 +330,23 @@ fn read[&h, &i, &f, &t, &p](heap: &!h Heap, io: &!i Io, file: &f [byte], types: 
                 state = 4;
             }
             if c == '\n' && status == 0 {
-                let (with, s) = row_end(heap, io, file, types, w, now);
+                let (with, b2, s) = row_end(heap, told, types, w, now);
                 w = with;
+                told = b2;
                 status = s;
                 naming = false;
                 row = false;
                 line = line + 1;
                 began = line;
+                if i >= until && !end {
+                    stopped = true;
+                    left = i + 1;
+                }
             }
         } else if state == 3 || c == '"' && state == 1 {
-            status = complain(heap, io, "csv", file, line, "", "a quote inside a cell that does not begin and end with one");
+            let (b2, st) = note(heap, told, "csv", line, "", "a quote inside a cell that does not begin and end with one");
+            told = b2;
+            status = st;
         } else if c == '"' {
             state = 2;
         } else {
@@ -291,7 +360,7 @@ fn read[&h, &i, &f, &t, &p](heap: &!h Heap, io: &!i Io, file: &f [byte], types: 
         }
         i = i + 1;
     }
-    return (w, b, At { state: state, line: line, began: began, naming: naming, row: row, status: status });
+    return (w, b, told, At { state: state, line: line, began: began, naming: naming, row: row, status: status, used: i, stopped: stopped });
 }
 
 // What is made by now, written.
@@ -311,49 +380,210 @@ fn marked[&p](part: &p [byte]) -> [] bool {
     return len(part) >= 3 && int_of(part[0]) == 0xef && int_of(part[1]) == 0xbb && int_of(part[2]) == 0xbf;
 }
 
-fn convert[&h, &i, &f, &n, &t](heap: &!h Heap, io: &!i Io, file: &!f File, name: &n [byte], types: &t [byte], codec: int) -> [heap, io_write, err_write, file_read] int {
+// The bytes of CSV a row group is made of: its rows are those that end in the next 16 MB of the file, so that a thread can
+// make one, and they are the same however many threads there are.
+fn range_bytes() -> [] int {
+    return 16777216;
+}
+
+// The header line read, from the file's start: the writer with its columns, where the rows after it begin, and the line
+// they begin on; or a status other than 0, said.
+fn header[&h, &i, &f, &n, &t](heap: &!h Heap, io: &!i Io, file: &!f File, name: &n [byte], types: &t [byte], codec: int) -> [heap, err_write, file_read] (writer.Writer, int, int, int) {
     var w = writer.open(heap, codec);
     var b = buffer.empty(heap, 256);
+    var said = buffer.empty(heap, 64);
     var part = buffer.reserve(heap, buffer.empty(heap, 1), 65536);
-    var at = At { state: 0, line: 1, began: 1, naming: true, row: false, status: 0 };
+    var at = At { state: 0, line: 1, began: 1, naming: true, row: false, status: 0, used: 0, stopped: false };
     var place = 0;
     var going = true;
     while going {
+        var n = 0;
+        var failed = false;
         borrow mut part as &!p in {
             buffer.clear(p);
             match file_pread(file, place, buffer.room(p)) {
-                Read::Got(n) => {
-                    buffer.filled(p, n);
-                    place = place + n;
-                    going = n > 0;
+                Read::Got(got) => {
+                    buffer.filled(p, got);
+                    n = got;
                 }
                 Read::End => {
-                    going = false;
                 }
                 Read::Failed(e) => {
-                    going = false;
-                    at = At { state: 0, line: 0, began: 0, naming: false, row: false, status: complain(heap, io, "parquet.read-failed", name, 0, "", "the file could not be read") };
+                    failed = true;
                 }
             }
         }
-        if at.status == 0 {
+        if failed {
+            let (more, st) = note(heap, said, "parquet.read-failed", 0, "", "the file could not be read");
+            said = more;
+            at = At { state: 0, line: 0, began: 0, naming: false, row: false, status: st, used: 0, stopped: false };
+            going = false;
+        } else {
             borrow part as &p in {
                 var from = 0;
-                if at.naming && place == buffer.size(p) && marked(buffer.bytes(p)) {
+                if place == 0 && marked(buffer.bytes(p)) {
                     from = 3;
                 }
-                let (with, rest, then) = read(heap, io, name, types, w, b, at, buffer.bytes(p)[from..buffer.size(p)]);
+                let (with, rest, told, then) = read(heap, said, types, w, b, at, buffer.bytes(p)[from..n], 0);
                 w = with;
                 b = rest;
+                said = told;
                 at = then;
+                if at.stopped {
+                    place = place + from + at.used;
+                    going = false;
+                } else {
+                    place = place + n;
+                    going = n > 0 && at.status == 0;
+                }
             }
-            w = flush(io, w);
         }
-        going = going && at.status == 0;
     }
     var status = at.status;
     if status == 0 && at.naming {
-        status = complain(heap, io, "csv", name, 0, "", "no first line with the columns' names");
+        let (more, st) = note(heap, said, "csv", 0, "", "no first line with the columns' names");
+        said = more;
+        status = st;
+    }
+    borrow said as &s in {
+        say(heap, io, name, buffer.bytes(s), 0);
+    }
+    buffer.drop(heap, said);
+    buffer.drop(heap, part);
+    buffer.drop(heap, b);
+    return (w, place, at.line, status);
+}
+
+// The rows of a range: from `begin` if `exact`, else from after the first end of a line at or after `begin - 1`, up to the end
+// of the first row that ends at or after `stop`, or the file's end; into `given`, whose last rows are a group. The writer, a
+// complaint, where the range began and ended, its lines, a status, and whether it ended at the file's end.
+fn cut[&h, &f, &t](heap: &!h Heap, file: &!f File, types: &t [byte], given: writer.Writer, begin: int, exact: bool, stop: int) -> [heap, file_read] (writer.Writer, buffer.Buffer, int, int, int, int, bool) {
+    var w = given;
+    var said = buffer.empty(heap, 64);
+    var b = buffer.empty(heap, 256);
+    var part = buffer.reserve(heap, buffer.empty(heap, 1), 65536);
+    var start = begin;
+    var failed = false;
+    var eof = false;
+    if !exact {
+        // the first \n at or after begin - 1
+        var place = begin - 1;
+        var looking = true;
+        while looking {
+            borrow mut part as &!p in {
+                buffer.clear(p);
+                match file_pread(file, place, buffer.room(p)) {
+                    Read::Got(n) => {
+                        buffer.filled(p, n);
+                        let at = bytes.find(buffer.bytes(p), "\n");
+                        if n == 0 {
+                            start = place;
+                            eof = true;
+                            looking = false;
+                        } else if at >= 0 {
+                            start = place + at + 1;
+                            looking = false;
+                        } else {
+                            place = place + n;
+                        }
+                    }
+                    Read::End => {
+                        start = place;
+                        eof = true;
+                        looking = false;
+                    }
+                    Read::Failed(e) => {
+                        failed = true;
+                        looking = false;
+                    }
+                }
+            }
+        }
+    }
+    var at = At { state: 0, line: 1, began: 1, naming: false, row: false, status: 0, used: 0, stopped: false };
+    var place = start;
+    var end = start;
+    var going = !failed && !eof;
+    while going {
+        var n = 0;
+        borrow mut part as &!p in {
+            buffer.clear(p);
+            match file_pread(file, place, buffer.room(p)) {
+                Read::Got(got) => {
+                    buffer.filled(p, got);
+                    n = got;
+                }
+                Read::End => {
+                }
+                Read::Failed(e) => {
+                    failed = true;
+                }
+            }
+        }
+        if failed {
+            going = false;
+        } else {
+            borrow part as &p in {
+                let (with, rest, told, then) = read(heap, said, types, w, b, at, buffer.bytes(p)[0..n], stop - place);
+                w = with;
+                b = rest;
+                said = told;
+                at = then;
+            }
+            if at.stopped {
+                end = place + at.used;
+                going = false;
+            } else if n == 0 {
+                end = place;
+                eof = true;
+                going = false;
+            } else {
+                place = place + n;
+            }
+            going = going && at.status == 0;
+        }
+    }
+    var status = at.status;
+    if failed {
+        let (more, st) = note(heap, said, "parquet.read-failed", 0, "", "the file could not be read");
+        said = more;
+        status = st;
+    }
+    if status == 0 {
+        let (with, why) = writer.close(heap, w);
+        w = with;
+        if why != 0 {
+            let (more, st) = note(heap, said, fault.tag(why), 0, "", fault.text(why));
+            said = more;
+            status = st;
+        }
+    }
+    buffer.drop(heap, part);
+    buffer.drop(heap, b);
+    return (w, said, start, end, at.line - 1, status, eof);
+}
+
+fn convert[&h, &i, &f, &n, &t](heap: &!h Heap, io: &!i Io, file: &!f File, name: &n [byte], types: &t [byte], codec: int) -> [heap, io_write, err_write, file_read] int {
+    let (first, place, line, read_status) = header(heap, io, file, name, types, codec);
+    var w = flush(io, first);
+    var status = read_status;
+    // the rows, a range after another, each a row group
+    var start = place;
+    var k = 0;
+    var base = line - 1;
+    var going = status == 0;
+    while going {
+        let (with, said, from, end, lines, st, eof) = cut(heap, file, types, w, start, true, place + (k + 1) * range_bytes() - 1);
+        w = flush(io, with);
+        status = st;
+        borrow said as &s in {
+            say(heap, io, name, buffer.bytes(s), base);
+        }
+        buffer.drop(heap, said);
+        base = base + lines;
+        start = end;
+        k = k + 1;
+        going = status == 0 && !eof;
     }
     if status == 0 {
         let (with, why) = writer.finish(heap, w);
@@ -364,8 +594,276 @@ fn convert[&h, &i, &f, &n, &t](heap: &!h Heap, io: &!i Io, file: &!f File, name:
             w = flush(io, w);
         }
     }
-    buffer.drop(heap, part);
-    buffer.drop(heap, b);
+    writer.drop(heap, w);
+    return status;
+}
+
+// A thread's range: its heap and handle of the file, the --types, the columns (names and ints, `writer.like`'s), its plan
+// and answer in `par`, and in `slot` its row groups' bytes or a complaint.
+res struct Job {
+    heap: Heap,
+    file: File,
+    types: Box[[byte]],
+    names: Box[[byte]],
+    columns: Box[[int]],
+    par: Box[[int]],
+    slot: Box[[byte]],
+}
+
+// `par`: [0] where the range may begin, [1] 1 if exactly there, [2] the byte its last row ends at or after, [3] the codec;
+// then the answer, [4] where it began, [5] where it ended, [6] its lines, [7] its status, 9 if its groups did not fit,
+// [8] 1 at the file's end, [9] the slot's bytes, [10] its row groups; then `most_groups()` ints, each group's rows, and
+// their chunks' ints.
+fn head_ints() -> [] int {
+    return 11;
+}
+
+// The row groups a range may make in a thread: one, and one more if its rows are more than a group takes.
+fn most_groups() -> [] int {
+    return 4;
+}
+
+fn par_size(width: int) -> [] int {
+    return head_ints() + most_groups() * (1 + writer.chunk_ints(width));
+}
+
+// A range's rows as row groups, into the job's slot.
+fn work[&r](j: &!r Job) -> [heap, file_read] int {
+    let p = contents(j.par);
+    let given = writer.like(j.heap, p[3], contents(j.names), contents(j.columns));
+    let (w, said, start, end, lines, status, eof) = cut(j.heap, j.file, contents(j.types), given, p[0], p[1] == 1, p[2]);
+    var st = status;
+    var used = 0;
+    var groups = 0;
+    let room = len(contents(j.slot));
+    if st != 0 {
+        borrow said as &s in {
+            used = buffer.size(s);
+            if used > room {
+                used = room;
+            }
+            copy_into(contents(j.slot)[0..used], buffer.bytes(s)[0..used]);
+        }
+    } else {
+        borrow w as &ww in {
+            let data = writer.bytes(ww);
+            let rows = writer.rows_of(ww);
+            let chunks = writer.chunks_of(ww);
+            if len(data) > room || len(rows) > most_groups() {
+                st = 9;
+            } else {
+                copy_into(contents(j.slot)[0..len(data)], data);
+                used = len(data);
+                groups = len(rows);
+                var i = 0;
+                while i < len(rows) {
+                    contents(j.par)[head_ints() + i] = rows[i];
+                    i = i + 1;
+                }
+                i = 0;
+                while i < len(chunks) {
+                    contents(j.par)[head_ints() + most_groups() + i] = chunks[i];
+                    i = i + 1;
+                }
+            }
+        }
+    }
+    let q = contents(j.par);
+    q[4] = start;
+    q[5] = end;
+    q[6] = lines;
+    q[7] = st;
+    q[8] = 0;
+    if eof {
+        q[8] = 1;
+    }
+    q[9] = used;
+    q[10] = groups;
+    writer.drop(j.heap, w);
+    buffer.drop(j.heap, said);
+    return 0;
+}
+
+// What the threads have done, as they are taken in the order of their ranges: [0] 1 while they are taken, [1] where the last
+// taken ended, [2] the lines before it, [3] the status, [4] the ranges taken, [5] 1 at the file's end.
+fn took_size() -> [] int {
+    return 6;
+}
+
+// Jobs n - 1 - k down to 0, the deepest first: make the job, start its thread, make the others, join it, and take its row
+// groups into `given` if every range before was taken and it begins where the last ended. Writes what was taken.
+fn fan[&p, &i, &g, &n, &t, &l, &k](parent: &!p Heap, io: &!i Io, fs: &g Fs(""), name: &n [byte], types: &t [byte], given: writer.Writer, plans: &!l [int], took: &!k [int], k: int, n: int, slot: int) -> [heap, conc, file_read, fs_read(""), io_write, err_write] writer.Writer {
+    if k >= n {
+        return given;
+    }
+    let j = n - 1 - k;
+    var w = given;
+    match open_read(fs, name) {
+        Opened::Failed(e) => {
+            if took[0] == 1 {
+                took[0] = 0;
+                took[3] = complain(parent, io, "parquet.read-failed", name, 0, "", "the file could not be read");
+            }
+            return fan(parent, io, fs, name, types, w, plans, took, k + 1, n, slot);
+        }
+        Opened::Ok(file) => {
+            var width = 0;
+            var names = box_slice(parent, 0, byte_of(0));
+            var cols = box_slice(parent, 0, 0);
+            borrow w as &ww in {
+                width = writer.count(ww);
+                unbox_slice(parent, names);
+                unbox_slice(parent, cols);
+                names = boxed_bytes(parent, writer.names_of(ww));
+                cols = boxed_ints(parent, writer.columns_of(ww));
+            }
+            var job2 = Job { heap: fork_heap(parent), file: file, types: boxed_bytes(parent, types), names: names, columns: cols, par: box_slice(parent, par_size(width), 0), slot: box_slice(parent, slot, byte_of(0)) };
+            borrow mut job2 as &!kj in {
+                var i = 0;
+                while i < 4 {
+                    contents(kj.par)[i] = plans[j * 4 + i];
+                    i = i + 1;
+                }
+            }
+            borrow mut job2 as &!kj in {
+                let body = work;
+                let thread = spawn(kj, body);
+                w = fan(parent, io, fs, name, types, w, plans, took, k + 1, n, slot);
+                join(thread);
+            }
+            let Job { heap, file, types, names, columns, par, slot } = job2;
+            release(heap);
+            var fh = file;
+            borrow par as &pr in {
+                borrow slot as &sr in {
+                    let p = contents(pr);
+                    if took[0] == 1 && p[4] == took[1] {
+                        if p[7] == 0 {
+                            w = writer.adopt(parent, w, p[head_ints()..head_ints() + p[10]], p[head_ints() + most_groups()..head_ints() + most_groups() + p[10] * writer.chunk_ints(width)], contents(sr)[0..p[9]]);
+                        } else if p[7] == 9 {
+                            // more than a slot: read again here
+                            borrow mut fh as &!fr in {
+                                borrow types as &tr in {
+                                    let (with, said, start, end, lines, st, eof) = cut(parent, fr, contents(tr), w, plans[j * 4], plans[j * 4 + 1] == 1, plans[j * 4 + 2]);
+                                    w = with;
+                                    buffer.drop(parent, said);
+                                }
+                            }
+                        } else {
+                            took[0] = 0;
+                            took[3] = say(parent, io, name, contents(sr)[0..p[9]], took[2]);
+                        }
+                        w = flush(io, w);
+                        if took[0] == 1 {
+                            took[1] = p[5];
+                            took[2] = took[2] + p[6];
+                            took[4] = took[4] + 1;
+                            if p[8] == 1 {
+                                took[0] = 0;
+                                took[5] = 1;
+                            }
+                        }
+                    } else {
+                        // a range after one that was not taken, or that began where the last did not end: read in the next wave
+                        took[0] = 0;
+                    }
+                }
+            }
+            file_close(fh);
+            unbox_slice(parent, types);
+            unbox_slice(parent, names);
+            unbox_slice(parent, columns);
+            unbox_slice(parent, par);
+            unbox_slice(parent, slot);
+            return w;
+        }
+    }
+}
+
+fn boxed_bytes[&h, &b](heap: &!h Heap, b: &b [byte]) -> [heap] Box[[byte]] {
+    var x = box_slice(heap, len(b), byte_of(0));
+    borrow mut x as &!xm in {
+        copy_into(contents(xm), b);
+    }
+    return x;
+}
+
+fn boxed_ints[&h, &b](heap: &!h Heap, b: &b [int]) -> [heap] Box[[int]] {
+    var x = box_slice(heap, len(b), 0);
+    borrow mut x as &!xm in {
+        var i = 0;
+        while i < len(b) {
+            contents(xm)[i] = b[i];
+            i = i + 1;
+        }
+    }
+    return x;
+}
+
+// A slot: two ranges' bytes, as a row group's values may be more than its CSV when they are not compressed. Groups that are
+// more are made again by the program itself.
+fn slot_bytes() -> [] int {
+    return 2 * range_bytes();
+}
+
+fn in_threads[&h, &i, &g, &f, &n, &t](heap: &!h Heap, io: &!i Io, fs: &g Fs(""), file: &!f File, name: &n [byte], types: &t [byte], codec: int, threads: int) -> [heap, io_write, err_write, file_read, conc, fs_read("")] int {
+    let (first, place, line, read_status) = header(heap, io, file, name, types, codec);
+    var w = flush(io, first);
+    var status = read_status;
+    let plans = box_slice(heap, 4 * threads, 0);
+    let took = box_slice(heap, took_size(), 0);
+    var start = place;
+    var k = 0;
+    var base = line - 1;
+    var going = status == 0;
+    while going {
+        borrow mut plans as &!pw in {
+            let p = contents(pw);
+            var j = 0;
+            while j < threads {
+                p[j * 4] = place + (k + j) * range_bytes();
+                p[j * 4 + 1] = 0;
+                p[j * 4 + 2] = place + (k + j + 1) * range_bytes() - 1;
+                p[j * 4 + 3] = codec;
+                j = j + 1;
+            }
+            p[0] = start;
+            p[1] = 1;
+        }
+        borrow mut took as &!tw in {
+            let t = contents(tw);
+            t[0] = 1;
+            t[1] = start;
+            t[2] = base;
+            t[3] = 0;
+            t[4] = 0;
+            t[5] = 0;
+        }
+        borrow mut plans as &!pw in {
+            borrow mut took as &!tw in {
+                w = fan(heap, io, fs, name, types, w, contents(pw), contents(tw), 0, threads, slot_bytes());
+            }
+        }
+        borrow took as &tr in {
+            let t = contents(tr);
+            status = t[3];
+            start = t[1];
+            base = t[2];
+            k = k + t[4];
+            going = status == 0 && t[5] == 0;
+        }
+    }
+    unbox_slice(heap, plans);
+    unbox_slice(heap, took);
+    if status == 0 {
+        let (with, why) = writer.finish(heap, w);
+        w = with;
+        if why != 0 {
+            status = complain(heap, io, fault.tag(why), name, 0, "", fault.text(why));
+        } else {
+            w = flush(io, w);
+        }
+    }
     writer.drop(heap, w);
     return status;
 }
@@ -375,15 +873,42 @@ fn dotted[&p](path: &p [byte]) -> [] bool {
     return bytes.find(path, "..") >= 0;
 }
 
-fn run[&h, &i, &g, &f](heap: &!h Heap, io: &!i Io, args: &g Args, fs: &f Fs("")) -> [heap, io_write, err_write, args, fs_read(""), file_read] int {
+// The threads --threads asks for, 1 to 64, or 0 if it is not that.
+fn count_of[&t](text: &t [byte]) -> [] int {
+    if len(text) == 0 || len(text) > 2 {
+        return 0;
+    }
+    var n = 0;
+    var i = 0;
+    while i < len(text) {
+        let c = int_of(text[i]);
+        if c < '0' || c > '9' {
+            return 0;
+        }
+        n = n * 10 + c - '0';
+        i = i + 1;
+    }
+    if n < 1 || n > 64 {
+        return 0;
+    }
+    return n;
+}
+
+fn run[&h, &i, &g, &f](heap: &!h Heap, io: &!i Io, args: &g Args, fs: &f Fs("")) -> [heap, io_write, err_write, args, fs_read(""), file_read, conc] int {
     var types = 0;
     var codec = 0;
+    var threads = 0;
     var a = 1;
     while a + 1 < arg_count(args) && bytes.starts_with(arg(args, a), "--") {
         if types == 0 && bytes.equal(arg(args, a), "--types") {
             types = a + 1;
         } else if codec == 0 && bytes.equal(arg(args, a), "--codec") {
             codec = a + 1;
+        } else if threads == 0 && bytes.equal(arg(args, a), "--threads") {
+            threads = count_of(arg(args, a + 1));
+            if threads == 0 {
+                return usage(io);
+            }
         } else {
             return usage(io);
         }
@@ -415,10 +940,14 @@ fn run[&h, &i, &g, &f](heap: &!h Heap, io: &!i Io, args: &g Args, fs: &f Fs(""))
         Opened::Ok(opened) => {
             var file = opened;
             borrow mut file as &!h2 in {
+                var given = arg(args, 0)[0..0];
                 if types > 0 {
-                    status = convert(heap, io, h2, name, arg(args, types), made);
+                    given = arg(args, types);
+                }
+                if threads > 1 {
+                    status = in_threads(heap, io, fs, h2, name, given, made, threads);
                 } else {
-                    status = convert(heap, io, h2, name, "", made);
+                    status = convert(heap, io, h2, name, given, made);
                 }
             }
             file_close(file);
@@ -437,7 +966,7 @@ fn run[&h, &i, &g, &f](heap: &!h Heap, io: &!i Io, args: &g Args, fs: &f Fs(""))
     return status;
 }
 
-fn main(world: World) -> [] int {
+fn main(world: World) -> [conc] int {
     let Split { io, ffi, fs, heap, args, net, clock, signals, exec, tty } = split(world);
     release(ffi);
     release(net);

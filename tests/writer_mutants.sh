@@ -134,9 +134,27 @@ tools/csv2pq.cho	if end && (state != 0 || row) {	if end && state != 0 {
 tools/csv2pq.cho	if state == 2 && end {	if false {
 tools/csv2pq.cho	from = 3;	from = 0;
 tools/csv2pq.cho	if i == writer.count(w) {	if false {
+src/writer.cho	all = vec.push(heap, all, base + given_chunks[i]);	all = vec.push(heap, all, given_chunks[i]);
+src/writer.cho	if i % chunk_size() == 0 {	if false {
+src/writer.cho	base = before + buffer.size(o);	base = before;
+tools/csv2pq.cho	if i >= until && !end {	if i > until && !end {
+tools/csv2pq.cho	place = place + from + at.used;	place = place + at.used;
+tools/csv2pq.cho	p[j * 4 + 2] = place + (k + j + 1) * range_bytes() - 1;	p[j * 4 + 2] = place + (k + j + 1) * range_bytes() - 2;
+tools/csv2pq.cho	place + (k + 1) * range_bytes() - 1)	place + (k + 1) * range_bytes() - 2)
+tools/csv2pq.cho	if took[0] == 1 && p[4] == took[1] {	if took[0] == 1 {
+tools/csv2pq.cho	took[2] = took[2] + p[6];	took[2] = took[2];
+tools/csv2pq.cho	took[1] = p[5];	took[1] = p[4];
+tools/csv2pq.cho	took[4] = took[4] + 1;	took[4] = took[4] + 2;
+tools/csv2pq.cho	if len(data) > room || len(rows)	if len(rows)
+tools/csv2pq.cho	line = line + lines;	line = line;
+tools/csv2pq.cho	if n < 1 || n > 64 {	if n < 1 || n > 65 {
+tools/csv2pq.cho	base = base + lines;	base = base;
 MUTANTS
 # Not here, because they change how fast or how small and not what is read: the length a copy is found to have counted a
 # byte at a time where the words differ, a step longer or never longer through what does not repeat, and a dictionary's
-# lengths compared before its bytes (a value of eight bytes is never another of four in one column).
+# lengths compared before its bytes (a value of eight bytes is never another of four in one column). And with threads: a
+# range that begins a byte early or late, which is never taken and is read again in the next wave; csv2pq with one thread where
+# more were asked; and the checks of a range of more row groups than a thread hands back, and of the file's end, without
+# which it would not end.
 [ "${1:-}" = --check ] && [ $failed = 0 ] && echo "$n mutants apply"
 exit $failed
