@@ -69,7 +69,10 @@ fn complain[&i, &f, &n](io: &!i Io, why: int, file: &f [byte], name: &n [byte]) 
     return 3;
 }
 
-fn kind_name(kind: int, physical: int) -> [] &static [byte] {
+fn kind_name(kind: int, physical: int, nulls: bool) -> [] &static [byte] {
+    if nulls && kind != meta.stamp() {
+        return "null";
+    }
     if kind == meta.boolean() {
         return "boolean";
     }
@@ -109,7 +112,7 @@ fn schema[&h, &i, &m](heap: &!h Heap, io: &!i Io, m: &m meta.Meta) -> [heap, io_
     while c < meta.count(m) {
         out = put_cell(heap, out, meta.name(m, c));
         out = buffer.append(heap, out, ",");
-        out = buffer.append(heap, out, kind_name(meta.of(m, c, 6), meta.of(m, c, 2)));
+        out = buffer.append(heap, out, kind_name(meta.of(m, c, 6), meta.of(m, c, 2), meta.of(m, c, 8) == 1));
         if meta.of(m, c, 4) > 0 {
             out = buffer.append(heap, out, ",true,");
         } else {

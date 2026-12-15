@@ -425,6 +425,9 @@ def refused(prog, d):
     held("and the column beside it is read", (code, out) == (0, b"n\n1\n2\n"), (code, out, err))
     code, out, err = run(prog, ["--schema", path])
     held("--schema says which can be read", code == 0 and out.decode().split("\n")[1:3] == ["n,integer,true,yes", "l.list.element,integer,true,parquet.nested-column"], out)
+    pq.write_table(pa.table({"n": pa.array([1, 2], pa.int64()), "x": pa.array([None, None])}), path)
+    code, out, err = run(prog, ["--schema", path])
+    held("--schema tells a column of nulls alone from an integer", code == 0 and out.decode().split("\n")[1:3] == ["n,integer,true,yes", "x,null,true,yes"], out)
     pq.write_table(pa.table({"h": pa.array([1.5], pa.float16()) if hasattr(pa, "float16") else []}), path)
     no("a float of 16 bits", "parquet.unsupported-type", column="h")
 

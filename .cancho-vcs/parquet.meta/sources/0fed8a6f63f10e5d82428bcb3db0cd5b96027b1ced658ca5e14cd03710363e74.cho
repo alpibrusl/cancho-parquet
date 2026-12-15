@@ -26,7 +26,8 @@ pub res struct Meta {
 
 // What the table of columns says of one: [0] and [1] its name in `names`, [2] its physical type (0 BOOLEAN, 1 INT32,
 // 2 INT64, 3 INT96, 4 FLOAT, 5 DOUBLE, 6 BYTE_ARRAY, 7 FIXED_LEN_BYTE_ARRAY), [3] a fixed length's bytes, [4] the
-// definition level of a value that is there, [5] 1 if it is repeated, [6] its kind, [7] and [8] the kind's own numbers.
+// definition level of a value that is there, [5] 1 if it is repeated, [6] its kind, [7] and [8] the kind's own numbers. Of any
+// kind but a timestamp, [8] is 1 when the file says the column holds nulls alone (the logical type Null), which it is read as its physical type.
 pub fn width() -> [] int {
     return 9;
 }
@@ -234,8 +235,9 @@ fn logical[&s, &p, &e](src: &s [byte], p: &!p [int], e: &!e [int]) -> [] int {
                 e[5] = signed();
             }
         } else if what == 11 {
-            // a column of nulls alone: as its physical type
+            // a column of nulls alone: as its physical type, and marked so in [8] (a reader that gives a column a type from its file gives this one none)
             e[5] = 0;
+            e[7] = 1;
         } else if what == 14 {
             e[5] = uuid();
         }
