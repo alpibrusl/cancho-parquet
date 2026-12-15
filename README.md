@@ -29,6 +29,11 @@ timestamp in RFC 3339 with the digits it has. In CSV a null is an empty cell and
 Only the bytes of the columns asked for are read, a page at a time. On an Apple M-series Mac, a 94 MB file of 5 million rows and
 seven columns becomes 412 MB of CSV in 1.9 s, in 8 MB of memory; two of its columns take 0.22 s.
 
+`pq2csv --threads N` reads with N threads, up to 64, each a range of rows, and writes the same CSV. On the same
+Mac, 20 million rows of seven columns (1,040 MB of CSV) from a file DuckDB wrote take 4.1 s with one thread and 0.84 s with
+sixteen; from PyArrow's file, whose row groups are a million rows, 3.9 s and 0.89 s. DuckDB 1.5.6 reads them in 0.46 s and
+0.66 s with sixteen threads.
+
 ## What it writes
 
 | | |
@@ -56,7 +61,8 @@ Snappy in 2.5 s, or 127 MB with no compression in 2.4 s, in about 180 MB of memo
 
 `src/writer.cho` takes a file's columns and then its cells, each text, and gives the bytes to write; it opens and writes
 nothing. `src/reader.cho` gives a file's rows up to 1,024 at a time, each cell text, to a program that opened the file itself; the
-library opens nothing. `docs/design.md` says how it is made, what it refuses and the most memory it takes.
+library opens nothing; `reader.open_at` gives the rows of a range of one row group, and passes over the pages before it by their
+headers. `docs/design.md` says how it is made, what it refuses and the most memory it takes.
 
 It is published as a store a module in `.cancho-vcs`, which a project depends on by commit:
 

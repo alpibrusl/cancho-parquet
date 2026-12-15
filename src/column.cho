@@ -522,6 +522,99 @@ fn ready[&p, &s, &h](src: &p [byte], st: &!s [int], h: &h [int], levels: int) ->
     return fault.encoding();
 }
 
+// The header of the page at `at`, in a chunk that ends at `end`, into h (`header`'s): 0 or a fault.
+fn head[&h, &f, &i](heap: &!h Heap, file: &!f File, room: buffer.Buffer, at: int, end: int, h: &!i [int]) -> [heap, file_read] (buffer.Buffer, int) {
+    var raw = room;
+    var why = 0;
+    if at >= end {
+        why = fault.page();
+    } else {
+        // the header has no length of its own: a window of it, wider until it is whole
+        var window = 4096;
+        var going = true;
+        while going {
+            if window > end - at {
+                window = end - at;
+            }
+            let (b, all) = bytes_at(heap, file, raw, at, window);
+            raw = b;
+            if !all {
+                why = fault.io();
+                going = false;
+            } else {
+                borrow raw as &rw in {
+                    going = !header(buffer.bytes(rw), h);
+                }
+                if going && (window == end - at || window >= 16777216) {
+                    why = fault.page();
+                    going = false;
+                }
+                window = window * 16;
+            }
+        }
+    }
+    if why == 0 && h[2] > end - at - h[10] {
+        why = fault.page();
+    }
+    return (raw, why);
+}
+
+// The next `n` rows of the column passed over: a page whose rows are all among them is not read, only its header. The
+// dictionary is read, and the page the last of them is in.
+pub fn seek[&h, &f](heap: &!h Heap, file: &!f File, given: Column, room: buffer.Buffer, most: int, n: int) -> [heap, file_read] (Column, buffer.Buffer, int) {
+    var c = given;
+    var raw = room;
+    var why = 0;
+    var left = n;
+    region r {
+        let h = alloc_slice[r](11, 0);
+        while left > 0 && why == 0 {
+            var has = 0;
+            var at = 0;
+            var end = 0;
+            var rest = 0;
+            borrow c as &cc in {
+                let st = contents(cc.st);
+                has = st[c_values()];
+                at = st[c_at()];
+                end = st[c_end()];
+                rest = st[c_left()];
+            }
+            var over = false;
+            if has == 0 && at < end {
+                let (b, w) = head(heap, file, raw, at, end, h);
+                raw = b;
+                why = w;
+                // a page of data with no more rows than are left; the dictionary page, which is first, is read
+                over = why == 0 && (h[0] == 0 || h[0] == 3) && h[4] >= 0 && h[4] <= left && h[4] <= rest;
+            }
+            if over {
+                borrow mut c as &!cw in {
+                    let st = contents(cw.st);
+                    st[c_at()] = at + h[10] + h[2];
+                    st[c_left()] = rest - h[4];
+                }
+                left = left - h[4];
+            } else if why == 0 && has == 0 {
+                let (with, b, w) = turn(heap, file, c, raw, most);
+                c = with;
+                raw = b;
+                why = w;
+            } else if why == 0 {
+                var k = left;
+                if k > has {
+                    k = has;
+                }
+                let (with, w) = pass(heap, c, k);
+                c = with;
+                why = w;
+                left = left - k;
+            }
+        }
+    }
+    return (c, raw, why);
+}
+
 // Pages read until one has values. `raw` is room for a page as it is in the file, shared by the columns; `most` is the bytes
 // the column may hold.
 pub fn turn[&h, &f](heap: &!h Heap, file: &!f File, given: Column, room: buffer.Buffer, most: int) -> [heap, file_read] (Column, buffer.Buffer, int) {
@@ -543,36 +636,9 @@ pub fn turn[&h, &f](heap: &!h Heap, file: &!f File, given: Column, room: buffer.
                 codec = st[c_codec()];
                 kept = st[c_words()];
             }
-            if at >= end {
-                why = fault.page();
-            } else {
-                // the header has no length of its own: a window of it, wider until it is whole
-                var window = 4096;
-                var going = true;
-                while going {
-                    if window > end - at {
-                        window = end - at;
-                    }
-                    let (b, all) = bytes_at(heap, file, raw, at, window);
-                    raw = b;
-                    if !all {
-                        why = fault.io();
-                        going = false;
-                    } else {
-                        borrow raw as &rw in {
-                            going = !header(buffer.bytes(rw), h);
-                        }
-                        if going && (window == end - at || window >= 16777216) {
-                            why = fault.page();
-                            going = false;
-                        }
-                        window = window * 16;
-                    }
-                }
-            }
-            if why == 0 && h[2] > end - at - h[10] {
-                why = fault.page();
-            }
+            let (b, w) = head(heap, file, raw, at, end, h);
+            raw = b;
+            why = w;
             if why == 0 && (h[1] > most_page() || h[2] > most_page() || h[1] > most - kept) {
                 why = fault.too_large();
             }
@@ -672,7 +738,7 @@ pub fn fill[&h, &l](heap: &!h Heap, given: Column, into: buffer.Buffer, cells: &
             borrow words as &ww in {
                 borrow ends as &ee in {
                     borrow mut held as &!hh in {
-                        let (b, w) = cells_of(heap, buffer.bytes(pp), buffer.bytes(ww), ee, contents(hh), out, one, cells, first, step, n, most);
+                        let (b, w) = cells_of(heap, buffer.bytes(pp), buffer.bytes(ww), ee, contents(hh), out, one, cells, first, step, n, most, true);
                         out = b;
                         why = w;
                     }
@@ -683,12 +749,36 @@ pub fn fill[&h, &l](heap: &!h Heap, given: Column, into: buffer.Buffer, cells: &
     return (Column { page: page, words: words, ends: ends, st: held }, out, why);
 }
 
+// The next `n` rows of the column, no more than its page has values, passed over: read and checked as `fill` reads them,
+// and made into no text.
+pub fn pass[&h](heap: &!h Heap, given: Column, n: int) -> [heap] (Column, int) {
+    var why = 0;
+    let Column { page, words, ends, st } = given;
+    var held = st;
+    region r {
+        let one = alloc_slice[r](text.room(), byte_of(0));
+        let cells = alloc_slice[r](3, 0);
+        borrow page as &pp in {
+            borrow words as &ww in {
+                borrow ends as &ee in {
+                    borrow mut held as &!hh in {
+                        let (b, w) = cells_of(heap, buffer.bytes(pp), buffer.bytes(ww), ee, contents(hh), buffer.empty(heap, 1), one, cells, 0, 0, n, 0, false);
+                        buffer.drop(heap, b);
+                        why = w;
+                    }
+                }
+            }
+        }
+    }
+    return (Column { page: page, words: words, ends: ends, st: held }, why);
+}
+
 // Not a fault of the file: the rows asked for are more text than was allowed.
 pub fn full() -> [] int {
     return 0 - 1;
 }
 
-fn cells_of[&h, &p, &w, &e, &s, &o, &l](heap: &!h Heap, src: &p [byte], words: &w [byte], ends: &e vec.Vec[int], st: &!s [int], into: buffer.Buffer, one: &!o [byte], cells: &!l [int], first: int, step: int, n: int, most: int) -> [heap] (buffer.Buffer, int) {
+fn cells_of[&h, &p, &w, &e, &s, &o, &l](heap: &!h Heap, src: &p [byte], words: &w [byte], ends: &e vec.Vec[int], st: &!s [int], into: buffer.Buffer, one: &!o [byte], cells: &!l [int], first: int, step: int, n: int, most: int, keep: bool) -> [heap] (buffer.Buffer, int) {
     var out = into;
     var why = 0;
     let present = st[c_type() + 2];
@@ -724,7 +814,7 @@ fn cells_of[&h, &p, &w, &e, &s, &o, &l](heap: &!h Heap, src: &p [byte], words: &
             let k = runs.next(src, st[c_runs()..c_runs() + 8]);
             if k < 0 || k >= known {
                 why = fault.data();
-            } else {
+            } else if keep {
                 var a = 0;
                 if k > 0 {
                     a = vec.get(ends, k - 1);
@@ -748,6 +838,7 @@ fn cells_of[&h, &p, &w, &e, &s, &o, &l](heap: &!h Heap, src: &p [byte], words: &
             }
             if b < 0 {
                 why = fault.data();
+            } else if !keep {
             } else if b == 1 {
                 out = buffer.append(heap, out, "true");
                 made = made + 4;
@@ -761,7 +852,8 @@ fn cells_of[&h, &p, &w, &e, &s, &o, &l](heap: &!h Heap, src: &p [byte], words: &
                 why = fault.data();
             } else {
                 from = z;
-                if as_is {
+                if !keep {
+                } else if as_is {
                     out = buffer.append(heap, out, src[a..z]);
                     made = made + z - a;
                 } else {

@@ -194,6 +194,9 @@ def differs(prog, path, only=None):
     code, out, err = run(prog, args)
     if code or err:
         return code, err
+    for n in THREADS:
+        if run(prog, ["--threads", str(n)] + args) != (code, out, err):
+            return "other bytes with --threads %d" % n
     got = parsed(out)
     names = [x[0].encode() for x in flat]
     if got[0] != names:
@@ -277,6 +280,76 @@ def duck(sql):
     p = subprocess.run(["duckdb", "-c", sql], capture_output=True, text=True)
     if p.returncode:
         raise RuntimeError(p.stderr)
+
+
+# The thread counts that must print what one thread does.
+THREADS = (2, 5)
+
+
+def threaded(prog, d):
+    """Ranges inside a row group, which begin in the middle of pages, and ranges whose rows are more than a thread may hold."""
+    rng = random.Random(5)
+    path = os.path.join(d, "t.parquet")
+    for codec, version, dictionary in (("snappy", "1.0", True), ("none", "2.0", False), ("gzip", "2.0", True)):
+        pq.write_table(made(rng, 200_000, 0.3), path, compression=codec, data_page_version=version, use_dictionary=dictionary,
+                       data_page_size=rng.choice([3000, 70_000]), row_group_size=150_000)
+        held("%s, version %s, %s: 200,000 rows in two row groups, by threads" % (codec, version, "dictionaries" if dictionary else "plain"),
+             differs(prog, path) is None, differs(prog, path))
+    # 40 MB of rows in the first range, which takes 16 MB: they are read on in the next wave
+    pq.write_table(pa.table({"n": pa.array(range(70_000), pa.int64()), "t": pa.array(["%06d" % i + "x" * 600 for i in range(70_000)])}), path,
+                   row_group_size=70_000)
+    held("ranges whose rows are more than a thread holds", differs(prog, path) is None, differs(prog, path))
+    # a row of 20 MB, longer than any thread holds, which is read by the program itself
+    pq.write_table(pa.table({"t": pa.array(["a", "b" * 20_000_000, "c"] * 3)}), path, row_group_size=4)
+    held("a row longer than a thread holds", differs(prog, path) is None, differs(prog, path))
+
+
+def ranges(prog, d):
+    """What `reader.open_at` gives (tests/range.cho, built beside pq2csv as `range`): a range that begins and ends at every
+    place near the edges of pages of 100 rows and of row groups, held to the rows pq2csv prints of the whole file."""
+    tool = os.path.join(os.path.dirname(prog), "range")
+    path = os.path.join(d, "r.parquet")
+    rng = random.Random(6)
+    n = 1000
+    t = pa.table({"n": pa.array([None if i % 7 == 3 else i for i in range(n)], pa.int64()), "t": pa.array(["w%d" % rng.randrange(30) for _ in range(n)]),
+                  "x": pa.array([None if i % 4 == 0 else i / 8 for i in range(n)]), "b": pa.array([i % 3 == 0 for i in range(n)]),
+                  "d": pa.array([None if i % 5 == 0 else dt.date(2026, 1, 1) + dt.timedelta(i) for i in range(n)])})
+
+    def lines(text):
+        return [b",".join(b"null" if c is None else c for c in row) for row in parsed(text)[1:]]
+
+    for codec, version, dictionary in (("none", "1.0", True), ("snappy", "2.0", True), ("gzip", "1.0", False), ("none", "2.0", False)):
+        # a page is a batch of 100 rows, as the page's bytes are fewer than one
+        pq.write_table(t, path, compression=codec, data_page_version=version, use_dictionary=dictionary, data_page_size=1, write_batch_size=100,
+                       row_group_size=600)
+        whole = lines(run(prog, [path])[1])
+        wrong = None
+        for g, base, size in ((0, 0, 600), (1, 600, 400)):
+            for first in (0, 1, 99, 100, 101, 199, 200, 250, 399, 599):
+                for count in (1, 99, 100, 101, 10 ** 9):
+                    if first >= size:
+                        continue
+                    code, out, err = run(tool, [path, str(g), str(first), str(count)])
+                    want = whole[base + first:base + min(size, first + count)]
+                    if out.split(b"\n")[:-2] != want or out.split(b"\n")[-2] != b"status 0":
+                        wrong = wrong or (codec, version, g, first, count, out[-80:])
+        code, out, err = run(tool, [path, "2", "0", "5"])
+        if out != b"status 0\n":
+            wrong = wrong or ("a group after the last", out)
+        held("%s, version %s, %s: a range from any row near a page's edges, of any length" % (codec, version, "dictionaries" if dictionary else "plain"),
+             wrong is None, wrong)
+    # the chunk says it has 150 values and its pages have 200: a range that passes over the first page still finds the second
+    # is one too many
+    pq.write_table(pa.table({"n": pa.array(range(200), pa.int64())}), path, compression="none", use_dictionary=False, data_page_size=1, write_batch_size=100,
+                   row_group_size=200)
+    b = open(path, "rb").read()
+    tail = len(b) - 8 - struct.unpack("<I", b[-8:-4])[0]
+    # the column's values, 200, after its codec, none: the file's rows are 200 too, before them
+    at = b.index(b"\x15\x00\x16\x90\x03", tail) + 2
+    with open(path, "wb") as f:
+        f.write(b[:at] + b"\x16\xac\x02" + b[at + 3:])
+    code, out, err = run(tool, [path, "0", "120", "30"])
+    held("a range after a page that has more values than its chunk is refused", out == b"parquet.damaged-page\n", out[-80:])
 
 
 def generated(prog, d):
@@ -378,10 +451,13 @@ def refused(prog, d):
     no("a footer that begins in its middle", "parquet.damaged-footer")
     os.remove(path)
     no("a file that is not there", "parquet.read-failed")
-    for args in ([], ["--columns", "n"], ["--what", "x"], ["a", "b"]):
+    keep(good)
+    for args in ([], ["--columns", "n"], ["--what", "x"], ["a", "b"], ["--threads", "0", path], ["--threads", "65", path], ["--threads", "x", path],
+                 ["--threads", "2", "--threads", "2", path], ["--schema", "--threads", "2", path], ["--threads", "2", "--schema", path]):
         code, out, err = run(prog, args)
         held("called as %r: status 2 and how it is called" % args, code == 2 and not out and err.startswith("pq2csv [--columns"), (code, err))
-    keep(good)
+    code, out, err = run(prog, ["--threads", "64", "--columns", "n", path])
+    held("64 threads, and --columns after --threads", code == 0 and out == run(prog, ["--columns", "n", path])[1], (code, err))
     code, out, err = run(prog, ["--columns", "n,zz", path])
     held("a column the file has not: status 2 and its name", code == 2 and not out and "no column zz in " in err, (code, err))
     with open(os.devnull) as shut:
@@ -536,8 +612,12 @@ def damaged(prog, d, tries):
                 with open(path, "wb") as f:
                     f.write(b)
                 try:
-                    p = subprocess.run([prog, path], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=20)
+                    p = subprocess.run([prog, path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
                     code = p.returncode
+                    # with threads: the same status and line, and rows that are the same as far as both go
+                    t = subprocess.run([prog, "--threads", "3", path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+                    if (t.returncode, t.stderr) != (code, p.stderr) or not (t.stdout.startswith(p.stdout) or p.stdout.startswith(t.stdout)):
+                        code = "other with threads"
                 except subprocess.TimeoutExpired:
                     code = "hang"
                 codes[code] = codes.get(code, 0) + 1
@@ -561,6 +641,8 @@ def main():
     else:
         with tempfile.TemporaryDirectory() as d:
             generated(prog, d)
+            threaded(prog, d)
+            ranges(prog, d)
             refused(prog, d)
             exact(prog, d)
             bounded(prog, d)

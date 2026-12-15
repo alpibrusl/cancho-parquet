@@ -45,6 +45,22 @@ MUTANTS = [
     ("meta", "if n > file - 12 {", "if n > file + 12 {"),
     ("reader", "codec < 0 || codec > 2", "codec < 0 || codec > 9"),
     ("reader", "return fault.repeated();", "return 0;"),
+    # a range that begins inside a row group, and the threads (tools/pq2csv.cho). Not here, because they change no row: a
+    # range as long as its row group's rest, and the rows to pass over kept after they were passed (a range is in one group), and
+    # `open_at`'s group past the last kept (vec.get gives 0 rows past the end).
+    ("column", "h[4] >= 0 && h[4] <= left && h[4] <= rest", "h[4] >= 0 && h[4] <= left + 1 && h[4] <= rest"),
+    ("column", "st[c_left()] = rest - h[4];", "st[c_left()] = rest;"),
+    ("column", "                if k > has {\n                    k = has;", "                if false {\n                    k = has;"),
+    ("reader", "            rows = rows - k;", "            rows = rows;"),
+    ("reader", "if cap >= 0 && rows > cap {", "if false {"),
+    ("reader", "while rows == 0 && g + 1 < last {", "while rows == 0 && g + 1 < meta.group_count(m) {"),
+    ("tools/pq2csv", "if used + size > room {", "if used + size > room + 100 {"),
+    ("tools/pq2csv", "first = kfirst + done;", "first = kfirst;"),
+    ("tools/pq2csv", "if done == 0 {", "if false {"),
+    ("tools/pq2csv", "plans[whole] = 0;", "plans[whole] = 1;"),
+    ("tools/pq2csv", "let j = n - 1 - k;", "let j = k;"),
+    ("tools/pq2csv", "if n < 1 || n > 64 {", "if n < 1 || n > 65 {"),
+    ("tools/pq2csv", "first = first + count;", "first = first + count - 1;"),
 ]
 
 def main():
@@ -52,7 +68,7 @@ def main():
     cancho = os.environ.get("CANCHO", "cancho")
     bad = 0
     for module, old, new in MUTANTS:
-        path = os.path.join(root, "src", module + ".cho")
+        path = os.path.join(root, module + ".cho") if "/" in module else os.path.join(root, "src", module + ".cho")
         text = open(path).read()
         if text.count(old) != 1:
             print("FAILS  %s: %r is there %d times" % (module, old, text.count(old)))
@@ -63,10 +79,15 @@ def main():
         with tempfile.TemporaryDirectory() as d:
             for f in glob.glob(os.path.join(root, "src", "*.cho")):
                 shutil.copy(f, d)
-            with open(os.path.join(d, module + ".cho"), "w") as f:
+            shutil.copy(os.path.join(root, "tools", "pq2csv.cho"), os.path.join(d, "pq2csv.cho.tool"))
+            with open(os.path.join(d, os.path.basename(module) + (".cho.tool" if "/" in module else ".cho")), "w") as f:
                 f.write(text.replace(old, new))
             prog = os.path.join(d, "pq2csv")
-            b = subprocess.run([cancho, "build"] + sorted(glob.glob(d + "/*.cho")) + [os.path.join(root, "tools", "pq2csv.cho"), "--std", "-o", prog], capture_output=True, text=True)
+            os.makedirs(os.path.join(d, "tool"))
+            os.rename(os.path.join(d, "pq2csv.cho.tool"), os.path.join(d, "tool", "pq2csv.cho"))
+            b = subprocess.run([cancho, "build"] + sorted(glob.glob(d + "/*.cho")) + [os.path.join(d, "tool", "pq2csv.cho"), "--std", "-o", prog], capture_output=True, text=True)
+            if not b.returncode:
+                b = subprocess.run([cancho, "build"] + sorted(glob.glob(d + "/*.cho")) + [os.path.join(root, "tests", "range.cho"), "--std", "-o", os.path.join(d, "range")], capture_output=True, text=True)
             if b.returncode:
                 print("FAILS  %s: %r does not build: %s" % (module, new, (b.stdout + b.stderr)[:300]))
                 bad += 1

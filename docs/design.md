@@ -96,3 +96,24 @@ A refusal about a column stops only a read that asks for that column.
 
 What a writer's caller can be told: `parquet.bad-column`, `parquet.bad-cell`, `parquet.null-cell`, `parquet.short-row` and
 `parquet.too-large` (`src/fault.cho`).
+
+## 6. Threads
+
+`pq2csv --threads N` cuts the rows into ranges, each inside one row group, and gives N of them at a time to N threads. A
+thread has its own heap and its own handle of the file, reads the footer for itself, and makes its range's CSV into a slot
+of its own; the program writes the slots in the order of the ranges. The language gives a thread one reference and takes
+one int back (`docs/parallelism.md` in cancho), so a thread cannot hand back a buffer it grew: it writes into the slot it was
+lent, 16 MB, and says how much it wrote.
+
+- **A range is about 8 MB of CSV**, measured on the longest rows of the ranges before it; the first ones are 65,536 rows. A
+  range whose rows do not fit says how many did, and the next wave begins there. Ranges after it in the same wave are read
+  again. A single row longer than a slot is written by the program itself, as one thread would.
+- **A range that begins inside a row group** (`reader.open_at`) reads its columns' dictionaries, passes over every page whose
+  rows are all before it by its header alone, and reads the one page it begins in without making text of the rows before.
+  So many threads can share a row group of a million rows, which is PyArrow's.
+- **The threads run in waves**, and the slots are written as each thread is joined: the deepest call of the recursion
+  that starts them is the first range. A wave waits for its slowest thread; there is no queue between threads in the
+  language, so nothing steals work.
+- **The CSV is the same.** For a file with a damaged page the status and the line on standard error are the same as with
+  one thread, but the rows before it may be fewer or more: a thread reads the pages of its range, not those before.
+- **Memory** is the slots, 16 MB a thread, and each thread's reader. With one thread nothing of this runs.

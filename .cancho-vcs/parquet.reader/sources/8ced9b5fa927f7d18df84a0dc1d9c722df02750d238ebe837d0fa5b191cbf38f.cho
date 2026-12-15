@@ -7,6 +7,7 @@ module parquet.reader;
 //     footer(heap, file)            the columns and the row groups: a Meta, the caller's to keep and to drop
 //     readable(m, c)                0, or why column c cannot be read
 //     open(heap, m, which)          rows of the columns `which`, at the file's first
+//     open_at(heap, m, which, g, first, count)   `count` of them, from row `first` of row group `g`
 //     next(heap, file, m, rows)     the next rows: how many, then cell(rows, row, i) and is_null(rows, row, i)
 
 import parquet.column;
@@ -33,6 +34,10 @@ pub res struct Rows {
     weight: int,
     // the column a fault was in, or -1
     fault_in: int,
+    // the row group after the last to read, the rows of the first to pass over, and the most rows to give, or -1
+    last: int,
+    skip: int,
+    limit: int,
 }
 
 // What a pass over the columns answers: the columns, the buffer it was lent, the rows, the bytes the columns hold all
@@ -143,11 +148,22 @@ pub fn open[&h, &m, &w](heap: &!h Heap, m: &m meta.Meta, which: &w [int]) -> [he
         i = i - 1;
         columns = list.push(heap, columns, column.empty(heap, m, which[i]));
     }
-    return Rows { columns: columns, text: buffer.empty(heap, 65536), cells: box_slice(heap, most() * len(which) * 3, 0), raw: buffer.empty(heap, 65536), wanted: len(which), group: 0 - 1, left: 0, stride: most(), weight: 0, fault_in: 0 - 1 };
+    return Rows { columns: columns, text: buffer.empty(heap, 65536), cells: box_slice(heap, most() * len(which) * 3, 0), raw: buffer.empty(heap, 65536), wanted: len(which), group: 0 - 1, left: 0, stride: most(), weight: 0, fault_in: 0 - 1, last: meta.group_count(m), skip: 0, limit: 0 - 1 };
+}
+
+// Rows of the columns `which` from row `first` of row group `g` on, `count` of them at most and none of another group. The rows
+// before are read, as they must be to find where the first is, but made into no text.
+pub fn open_at[&h, &m, &w](heap: &!h Heap, m: &m meta.Meta, which: &w [int], g: int, first: int, count: int) -> [heap] Rows {
+    let Rows { columns, text, cells, raw, wanted, group, left, stride, weight, fault_in, last, skip, limit } = open(heap, m, which);
+    var end = g + 1;
+    if end > last {
+        end = last;
+    }
+    return Rows { columns: columns, text: text, cells: cells, raw: raw, wanted: wanted, group: g - 1, left: 0, stride: stride, weight: weight, fault_in: fault_in, last: end, skip: first, limit: count };
 }
 
 pub fn drop[&h](heap: &!h Heap, given: Rows) -> [heap] int {
-    let Rows { columns, text, cells, raw, wanted, group, left, stride, weight, fault_in } = given;
+    let Rows { columns, text, cells, raw, wanted, group, left, stride, weight, fault_in, last, skip, limit } = given;
     drop_all(heap, columns);
     buffer.drop(heap, text);
     unbox_slice(heap, cells);
@@ -157,7 +173,7 @@ pub fn drop[&h](heap: &!h Heap, given: Rows) -> [heap] int {
 // The next rows: how many, 0 at the file's end, or a fault (the second int, not 0). They are never of two pages of a column,
 // so a call can give few.
 pub fn next[&h, &f, &m](heap: &!h Heap, file: &!f File, m: &m meta.Meta, given: Rows) -> [heap, file_read] (Rows, int, int) {
-    let Rows { columns, text, cells, raw, wanted, group, left, stride, weight, fault_in } = given;
+    let Rows { columns, text, cells, raw, wanted, group, left, stride, weight, fault_in, last, skip, limit } = given;
     var held = columns;
     var out = text;
     var grid = cells;
@@ -166,18 +182,39 @@ pub fn next[&h, &f, &m](heap: &!h Heap, file: &!f File, m: &m meta.Meta, given: 
     var rows = left;
     var begin = false;
     var all = weight;
-    while rows == 0 && g + 1 < meta.group_count(m) {
+    var passing = skip;
+    var cap = limit;
+    var why = 0;
+    var bad = 0 - 1;
+    while rows == 0 && g + 1 < last {
         g = g + 1;
         rows = meta.rows(m, g);
         begin = true;
+        // the rows before the first, passed over: each column on its own, its pages that hold none of the rest unread
+        if passing > 0 && rows > 0 {
+            var k = passing;
+            if k > rows {
+                k = rows;
+            }
+            let (moved, lent, holds, w, at) = seek_all(heap, file, m, held, room, all, g, k);
+            held = moved;
+            room = lent;
+            all = holds;
+            why = w;
+            bad = at;
+            begin = false;
+            rows = rows - k;
+        }
+        passing = 0;
+        if cap >= 0 && rows > cap {
+            rows = cap;
+        }
     }
     var n = rows;
     if n > stride {
         n = stride;
     }
-    var why = 0;
-    var bad = 0 - 1;
-    if n > 0 {
+    if n > 0 && why == 0 {
         let Pass { these, lent, count, holds, stopped, place } = pages(heap, file, m, held, room, all, g, begin, n);
         held = these;
         room = lent;
@@ -187,6 +224,9 @@ pub fn next[&h, &f, &m](heap: &!h Heap, file: &!f File, m: &m meta.Meta, given: 
         bad = place;
     }
     var going = n > 0 && why == 0;
+    if why != 0 {
+        n = 0;
+    }
     var tried = n;
     while going {
         var most = most_text();
@@ -220,7 +260,7 @@ pub fn next[&h, &f, &m](heap: &!h Heap, file: &!f File, m: &m meta.Meta, given: 
     if pace > most() {
         pace = most();
     }
-    return (Rows { columns: held, text: out, cells: grid, raw: room, wanted: wanted, group: g, left: rows - n, stride: pace, weight: all, fault_in: bad }, n, why);
+    return (Rows { columns: held, text: out, cells: grid, raw: room, wanted: wanted, group: g, left: rows - n, stride: pace, weight: all, fault_in: bad, last: last, skip: passing, limit: cap }, n, why);
 }
 
 // Every column at a page with values, and marked there: how many rows they all have, `n` at most. `begin`: at the first page
@@ -342,6 +382,50 @@ fn texts[&h, &l](heap: &!h Heap, columns: list.List[column.Column], text: buffer
     }
     drop_all(heap, done);
     return Pass { these: todo, lent: out, count: n, holds: 0, stopped: why, place: bad };
+}
+
+// Every column put at row `n` of row group `g`: the columns, the buffer, the bytes they hold, and 0 or a fault and its column.
+fn seek_all[&h, &f, &m](heap: &!h Heap, file: &!f File, m: &m meta.Meta, columns: list.List[column.Column], raw: buffer.Buffer, weight: int, g: int, n: int) -> [heap, file_read] (list.List[column.Column], buffer.Buffer, int, int, int) {
+    var todo = columns;
+    var done = list.List::Empty;
+    var room = raw;
+    var all = weight;
+    var why = 0;
+    var bad = 0 - 1;
+    var going = true;
+    while going {
+        match list.pop(heap, todo) {
+            option.Option::None => {
+                todo = list.List::Empty;
+                going = false;
+            }
+            option.Option::Some(got) => {
+                let (one, rest) = got;
+                todo = rest;
+                var c = one;
+                var had = 0;
+                borrow mut c as &!cw in {
+                    column.start(cw, m, g);
+                    had = column.held(cw);
+                }
+                if why == 0 {
+                    let (with, b, w) = column.seek(heap, file, c, room, most_held() - (all - had), n);
+                    c = with;
+                    room = b;
+                    why = w;
+                    borrow c as &cc in {
+                        all = all - had + column.held(cc);
+                        if why != 0 {
+                            bad = column.index(cc);
+                        }
+                    }
+                }
+                done = list.push(heap, done, c);
+            }
+        }
+    }
+    drop_all(heap, todo);
+    return (turned(heap, done), room, all, why, bad);
 }
 
 // The list, last first.
