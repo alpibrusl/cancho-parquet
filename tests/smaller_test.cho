@@ -107,6 +107,25 @@ fn test_snappy_of_long_texts[&h](heap: &!h Heap) -> [heap] int {
     return 0;
 }
 
+// What is there again is found. Through bytes that do not repeat it looks at fewer places the further it goes, so the first
+// time is short: 200 bytes, and then the same 200.
+fn test_snappy_finds_what_is_there_again[&h](heap: &!h Heap) -> [heap] int {
+    let part = noise(heap, 11, 200, 256, 0);
+    let data = box_slice(heap, 400, byte_of(0));
+    borrow part as &p in {
+        borrow mut data as &!d in {
+            copy_into(contents(d)[0..200], contents(p));
+            copy_into(contents(d)[200..400], contents(p));
+        }
+    }
+    borrow data as &d in {
+        test.assert(back(heap, contents(d)) < 220);
+    }
+    unbox_slice(heap, part);
+    unbox_slice(heap, data);
+    return 0;
+}
+
 // A copy says in 16 bits how far back it goes: the same 200 bytes are found 65,535 bytes later and not one byte further.
 fn test_snappy_goes_back_so_far[&h](heap: &!h Heap) -> [heap] int {
     let data = box_slice(heap, 70000, byte_of(0));
@@ -207,6 +226,13 @@ fn test_runs_come_back[&h](heap: &!h Heap) -> [heap] int {
         test.assert_eq(runs_back(heap, contents(v)[0..8], 3), 2);
         test.assert_eq(runs_back(heap, contents(v)[0..7], 3), 4);
         test.assert_eq(runs_back(heap, contents(v)[0..0], 3), 0);
+    }
+    borrow mut values as &!v in {
+        contents(v)[3] = 1;
+    }
+    borrow values as &v in {
+        // eight packed, the fourth of them a 1, and then a run of the rest
+        test.assert_eq(runs_back(heap, contents(v), 3), 1 + 3 + 2 + 1);
     }
     unbox_slice(heap, values);
     return 0;

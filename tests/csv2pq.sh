@@ -72,7 +72,9 @@ done
 for args in "" "--codec zip $d/in.csv" "--what x $d/in.csv" "$d/in.csv $d/in.csv" "--codec none" "--codec none --codec none $d/in.csv"; do
     "$to" $args > "$d/out" 2> "$d/said"
     [ $? = 2 ] && [ ! -s "$d/out" ] && grep -q '^csv2pq \[--types' "$d/said"
-    held "called with '$(echo "$args" | sed "s#$d/##g")': how it is called" $?
+    # the status before the name is made, which is a command of its own
+    got=$?
+    held "called with '$(echo "$args" | sed "s#$d/##g")': how it is called" $got
 done
 "$to" "$d/none.csv" > "$d/out" 2> "$d/said"
 [ $? = 3 ] && grep -q '^parquet.read-failed: ' "$d/said"

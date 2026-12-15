@@ -76,6 +76,15 @@ def differs(to, back, d, table, types, codec, groups=1, dictionaries=None):
     chunks = [file.metadata.row_group(g).column(c) for g in range(file.metadata.num_row_groups) for c in range(table.num_columns)]
     if codec == "none" and any(c.total_uncompressed_size != c.total_compressed_size for c in chunks):
         return "sizes of what is not compressed"
+    if codec != "none" and table.num_rows == 1:
+        # a chunk of one page would be what it is with no compression, but that its header says other sizes and another CRC,
+        # in eight bytes at most
+        code, out, err = run(to, ["--types", types, "--codec", "none", csv] if types else ["--codec", "none", csv])
+        with open(path + ".none", "wb") as f:
+            f.write(out)
+        plain = pq.ParquetFile(path + ".none").metadata.row_group(0)
+        if any(abs(c.total_uncompressed_size - plain.column(i).total_compressed_size) > 8 for i, c in enumerate(chunks)):
+            return "sizes before compression"
     if any(c.compression != {"none": "UNCOMPRESSED"}.get(codec, codec.upper()) for c in chunks):
         return "the codec in the footer"
     found = placed(file)

@@ -64,7 +64,7 @@ src/writer.cho	if nulls == 0 {	if nulls < 2 {
 src/writer.cho	let groups = (n + 7) / 8;	let groups = n / 8;
 src/writer.cho	if have > 0 {	if have > 1 {
 src/writer.cho	if have == 8 {	if have == 7 {
-src/writer.cho	return (bits(heap, b, cells, ends, width, first * width + i, n), upto);	return (bits(heap, b, cells, ends, width, i, n), upto);
+src/writer.cho	return (bits(heap, b, cells, ends, width, first * width + i, n), upto, n - nulls);	return (bits(heap, b, cells, ends, width, i, n), upto, n - nulls);
 src/writer.cho	b = levels(heap, b, ends, width, first * width + i, n, nulls);	b = levels(heap, b, ends, width, i, n, nulls);
 src/writer.cho	nulls = nulls + (ends[at] & 1);	nulls = 0;
 src/writer.cho	going = weight + ends[one] / 2	going = ends[one] / 2
@@ -100,7 +100,6 @@ src/writer.cho	b = emit.zigzag(heap, emit.list(heap, b, 1, 2, 3, 5), 8);	b = emi
 src/writer.cho	w.codec, vec.get(w.groups, g)	0, vec.get(w.groups, g)
 src/dictionary.cho	while 1 << bits < n {	while 1 << bits <= n {
 src/dictionary.cho	var bits = 1;	var bits = 0;
-src/dictionary.cho	if end - at != to - from {	if false {
 src/dictionary.cho	if to - from == 8 {	if to - from >= 8 {
 src/dictionary.cho	if size > most() {	if size >= most() {
 src/dictionary.cho	if ends[at] & 1 == 0 {	if true {
@@ -116,7 +115,6 @@ src/runs.cho	while to < len(values) && !eight_same(values, to) {	while to < len(
 src/runs.cho	(to - k) / 8 << 1 | 1	(to - k) / 8 << 1
 src/runs.cho	i = i + 8;	i = i + 32;
 src/runs.cho	if k < len(values) {	if k + 1 < len(values) {
-src/snappy.cho	if differ != 0 {	if false {
 src/snappy.cho	return n + trailing_zeros(differ) / 8;	return n + trailing_zeros(differ) / 8 + 1;
 src/snappy.cho	if n < 60 {	if n < 61 {
 src/snappy.cho	out[at] = byte_of(58 + to - at << 2);	out[at] = byte_of(59 + to - at << 2);
@@ -127,9 +125,7 @@ src/snappy.cho	back >> 8 << 5	0
 src/snappy.cho	at - back < 65536 &&	at - back < 65537 &&
 src/snappy.cho	at - back < 65536 &&	at - back < 65535 &&
 src/snappy.cho	&& four(src, back) == v {	{
-src/snappy.cho	at = at + (missed >> 5);	at = at + 1 + (missed >> 5);
-src/snappy.cho	missed = missed + 1;	missed = missed + 0;
-src/snappy.cho	var slots = 256;	var slots = 1;
+src/snappy.cho	>> 18 & slots - 1;	>> 18 & 0;
 tools/csv2pq.cho	if codec > 0 && writer.codec_of(arg(args, codec)) < 0 {	if false {
 tools/csv2pq.cho	if len(text) == 0 && !quoted {	if len(text) == 0 {
 tools/csv2pq.cho	if first && at.row {	if false {
@@ -139,5 +135,8 @@ tools/csv2pq.cho	if state == 2 && end {	if false {
 tools/csv2pq.cho	from = 3;	from = 0;
 tools/csv2pq.cho	if i == writer.count(w) {	if false {
 MUTANTS
+# Not here, because they change how fast or how small and not what is read: the length a copy is found to have counted a
+# byte at a time where the words differ, a step longer or never longer through what does not repeat, and a dictionary's
+# lengths compared before its bytes (a value of eight bytes is never another of four in one column).
 [ "${1:-}" = --check ] && [ $failed = 0 ] && echo "$n mutants apply"
 exit $failed
