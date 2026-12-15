@@ -7,15 +7,16 @@ Each imports only the ones above it, and all but `column` and `reader` are pure:
 | module | what it does |
 |---|---|
 | `parquet.fault` | why something could not be read: a number, a tag for a program, a sentence for a person |
-| `parquet.snappy` | Snappy's block format, decoded into room of the size the page says |
+| `parquet.snappy` | Snappy's block format, decoded into room of the size the page says, and encoded |
 | `parquet.thrift` | Thrift's compact protocol, read only: the footer and the page headers |
+| `parquet.emit` | Thrift's compact protocol, written |
 | `parquet.runs` | the run-length and bit-packed hybrid: definition levels, dictionary indices, booleans |
 | `parquet.text` | a value as text |
 | `parquet.meta` | the footer as three tables of ints and one of names |
 | `parquet.column` | one column, a page at a time, from an open file |
 | `parquet.reader` | several columns as rows, 1,024 at a time |
 | `parquet.values` | text as a value of a type, or refused: `parquet.text` the other way |
-| `parquet.emit` | Thrift's compact protocol, written |
+| `parquet.dictionary` | a column's distinct values, and which of them each cell is, for the writer |
 | `parquet.writer` | rows as a file's bytes (section 5) |
 
 `column` and `reader` borrow a file that is open and read it where the footer says (`file_read`); they cannot open one.
@@ -67,10 +68,17 @@ A refusal about a column stops only a read that asks for that column.
 
 ## 5. The writer
 
-- **It writes the simplest form the format has.** A reader must take what any writer does; a writer chooses. Version 1 pages,
-  plain values, run-length levels, gzip or nothing: every reader there is has read these since the format began. Dictionaries,
-  Snappy and statistics make a file smaller or a query faster and change no value, so they can come later without a caller
-  noticing.
+- **It writes forms that every reader has.** A reader must take what any writer does; a writer chooses. Version 1 pages, plain
+  values or a dictionary, run-length levels, and Snappy, gzip or nothing. It writes no statistics: they would make a query
+  faster and change no value.
+- **A column has a dictionary in a row group where that is smaller**, and the choice is made with the whole group at hand: its
+  distinct values, at most 1 MB of them, and the bits of each cell's place among them, against its plain values. So a chunk
+  is all one or all the other, and no page is written twice. Booleans never have one. Compression is not part of the
+  comparison, so a compressed column can now and then be larger for its dictionary.
+- **Nobody can make the dictionary slow.** Its hash has no secret, so a CSV can be made of values that share one. A value that is
+  not found in 1,000 steps ends the dictionary, and the column is plain.
+- **Snappy finds what one pass finds**: the last place where each four bytes were, up to 64 KB back, with longer steps through
+  what does not repeat. Any Snappy reader takes it.
 - **It gives bytes and writes nothing.** `bytes` is what is to be written by now, and `taken` says it was. So the module needs no
   capability but the heap, and the same code fills a file, a socket or a test.
 - **A cell is text, as it is for the reader, and is judged when it is given**, not when its page is made: the caller still knows

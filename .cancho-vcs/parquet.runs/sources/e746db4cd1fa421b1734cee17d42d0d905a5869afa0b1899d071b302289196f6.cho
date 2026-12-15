@@ -1,0 +1,169 @@
+edition 9;
+module parquet.runs;
+
+// Parquet's run-length and bit-packed hybrid: definition levels, the indices into a dictionary, and booleans. A run is a
+// varint and then either one value repeated or groups of eight values packed in as few bits as they need.
+//
+// A reader's state is eight ints of the caller's: [0] the next byte, [1] the end, [2] a value's bits, [3] values left in
+// this run, [4] 1 if the run is packed, [5] its repeated value, or the bit of the next packed one counted from the first
+// byte of the data.
+//
+// `encode` writes them: a run wherever eight values or more are the same, and the others packed.
+
+import parquet.emit;
+import std.buffer;
+
+pub fn state() -> [] int {
+    return 8;
+}
+
+// False if a value cannot have that many bits.
+pub fn begin[&r](st: &!r [int], from: int, end: int, bits: int) -> [] bool {
+    st[0] = from;
+    st[1] = end;
+    st[2] = bits;
+    st[3] = 0;
+    return bits >= 0 && bits <= 32;
+}
+
+fn next_run[&s, &r](src: &s [byte], st: &!r [int]) -> [] bool {
+    var at = st[0];
+    let end = st[1];
+    var head = 0;
+    var shift = 0;
+    var more = true;
+    while more {
+        if at >= end || shift > 28 {
+            return false;
+        }
+        let b = int_of(src[at]);
+        head = head | (b & 127) << shift;
+        shift = shift + 7;
+        at = at + 1;
+        more = b >= 128;
+    }
+    let bits = st[2];
+    if head & 1 == 1 {
+        st[3] = (head >> 1) * 8;
+        st[4] = 1;
+        st[5] = at * 8;
+        // a writer may leave out the bytes of the values that only fill the last group, so the end is asked of each value
+        at = at + (head >> 1) * bits;
+        if at > end {
+            at = end;
+        }
+    } else {
+        let n = (bits + 7) / 8;
+        if n > end - at {
+            return false;
+        }
+        var v = 0;
+        var i = 0;
+        while i < n {
+            v = v | int_of(src[at + i]) << i * 8;
+            i = i + 1;
+        }
+        st[3] = head >> 1;
+        st[4] = 0;
+        st[5] = v;
+        at = at + n;
+    }
+    st[0] = at;
+    return true;
+}
+
+// The next value, or -1 if there is none.
+pub fn next[&s, &r](src: &s [byte], st: &!r [int]) -> [] int {
+    while st[3] == 0 {
+        if !next_run(src, st) {
+            return 0 - 1;
+        }
+    }
+    st[3] = st[3] - 1;
+    if st[4] == 0 {
+        return st[5];
+    }
+    let bits = st[2];
+    let bit = st[5];
+    st[5] = bit + bits;
+    if bit + bits > st[1] * 8 {
+        return 0 - 1;
+    }
+    let from = bit >> 3;
+    var word = 0;
+    if len(src) - from >= 8 {
+        word = load_le64(src, from);
+    } else {
+        var i = 0;
+        while from + i < len(src) {
+            word = word | int_of(src[from + i]) << i * 8;
+            i = i + 1;
+        }
+    }
+    return word >> (bit & 7) & (1 << bits) - 1;
+}
+
+// How many values are the same from k on.
+fn same[&v](values: &v [int], k: int) -> [] int {
+    var to = k + 1;
+    while to < len(values) && values[to] == values[k] {
+        to = to + 1;
+    }
+    return to - k;
+}
+
+// Whether eight are.
+fn eight_same[&v](values: &v [int], k: int) -> [] bool {
+    var to = k + 1;
+    while to < len(values) && to < k + 8 && values[to] == values[k] {
+        to = to + 1;
+    }
+    return to == k + 8;
+}
+
+// `values`, each of `bits` bits, from 1 to 32, after `b`.
+pub fn encode[&h, &v](heap: &!h Heap, b: buffer.Buffer, values: &v [int], bits: int) -> [heap] buffer.Buffer {
+    var out = b;
+    var k = 0;
+    while k < len(values) {
+        if eight_same(values, k) {
+            let n = same(values, k);
+            out = emit.varint(heap, out, n << 1);
+            var i = 0;
+            while i < bits {
+                out = buffer.push(heap, out, byte_of(values[k] >> i & 255));
+                i = i + 8;
+            }
+            k = k + n;
+        } else {
+            var to = k + 8;
+            while to < len(values) && !eight_same(values, to) {
+                to = to + 8;
+            }
+            let size = (to - k) / 8 * bits;
+            out = buffer.reserve(heap, emit.varint(heap, out, (to - k) / 8 << 1 | 1), size);
+            borrow mut out as &!w in {
+                let room = buffer.room(w);
+                var word = 0;
+                var have = 0;
+                var at = 0;
+                while k < to {
+                    // the last group is filled with zeros
+                    if k < len(values) {
+                        word = word | values[k] << have;
+                    }
+                    have = have + bits;
+                    while have >= 8 {
+                        room[at] = byte_of(word & 255);
+                        word = word >> 8;
+                        have = have - 8;
+                        at = at + 1;
+                    }
+                    k = k + 1;
+                }
+                buffer.filled(w, size);
+            }
+        }
+    }
+    return out;
+}

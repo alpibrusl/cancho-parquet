@@ -35,8 +35,9 @@ seven columns becomes 412 MB of CSV in 1.9 s, in 8 MB of memory; two of its colu
 |---|---|
 | types | `boolean`, `int32`, `int64`, `double`, `decimal(p,s)` to 18 digits, `text`, `bytes`, `date`, `timestamp` (an instant, in UTC), `datetime` (with no zone); times to the microsecond |
 | nulls | in any column, unless its type ends in `!`: `id=int64!` |
-| compression | gzip, or none with `--codec none` |
-| form | version 1 pages of about 1 MB, plain values, each with its checksum, in row groups of about 64 MB |
+| compression | gzip, Snappy with `--codec snappy`, or none with `--codec none` |
+| encodings | a dictionary for a column whose values repeat, where that is smaller, and plain values for the others |
+| form | version 1 pages of at most 1 MB of values, each with its checksum, in row groups of about 64 MB |
 
 PyArrow, DuckDB and Spark read it with those types. A column `--types` does not name is text. In the CSV an empty cell is a
 null and `""` an empty text, which is how `pq2csv` writes them.
@@ -48,8 +49,8 @@ no footer, so nothing takes it for a Parquet file.
 Spark 3 asks what calendar a file it did not write used for dates before 1582 and instants before 1900: read those with
 `spark.sql.parquet.datetimeRebaseModeInRead=CORRECTED`.
 
-On the same machine, 354 MB of CSV, 3 million rows of eight columns, becomes 97 MB of Parquet in 7.4 s, or 243 MB with no
-compression in 3.0 s, in about 200 MB of memory.
+On the same machine, 260 MB of CSV, 5 million rows of seven columns, becomes 58 MB of Parquet with gzip in 4.5 s, 82 MB with
+Snappy in 2.5 s, or 127 MB with no compression in 2.4 s, in about 180 MB of memory.
 
 ## As a library
 
@@ -74,7 +75,8 @@ After a change to `src`, `sh scripts/publish.sh` writes the stores again; CI run
 cell to what PyArrow reads, then files that must be refused and files damaged at random, which must never stop the program
 with a trap. `tests/mutants.py` breaks the reader on purpose to see that the judge notices.
 
-The writer's are `cancho test tests/writer_test.cho src/*.cho --std` for what is a value of each type,
+The writer's are `cancho test tests/writer_test.cho src/*.cho --std` for what is a value of each type, the same with
+`tests/smaller_test.cho` for Snappy, runs and dictionaries,
 `sh tests/csv2pq.sh build/csv2pq build/pq2csv` for what the program answers, and `python3 tests/written.py build/csv2pq
 build/pq2csv` for what PyArrow and DuckDB read in its files. `sh tests/writer_mutants.sh` breaks it on purpose.
 

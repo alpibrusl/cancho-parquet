@@ -1,0 +1,231 @@
+edition 9;
+module parquet.snappy;
+
+// Snappy's raw block format (google/snappy, format_description.txt), which is what a Parquet page is compressed with: the
+// length of the output as a varint, then literals and copies of what was written before. No framing, no checksum.
+//
+// Nothing here traps on any input.
+
+import std.buffer;
+
+// The output's length as the block says it, and where its first tag is; (-1, 0) if it does not say one.
+pub fn size_of[&s](src: &s [byte]) -> [] (int, int) {
+    var at = 0;
+    var size = 0;
+    while at < len(src) && at < 5 {
+        let b = int_of(src[at]);
+        size = size | (b & 127) << at * 7;
+        at = at + 1;
+        if b < 128 {
+            if size > 0xffffffff {
+                return (0 - 1, 0);
+            }
+            return (size, at);
+        }
+    }
+    return (0 - 1, 0);
+}
+
+// The block decoded into `out`, whose length must be the one the block says. True if every byte of `out` was written and
+// every byte of `src` was read.
+pub fn decode[&s, &o](src: &s [byte], out: &!o [byte]) -> [] bool {
+    let (size, first) = size_of(src);
+    if size != len(out) {
+        return false;
+    }
+    let end = len(src);
+    var at = first;
+    var made = 0;
+    while at < end {
+        let tag = int_of(src[at]);
+        let kind = tag & 3;
+        at = at + 1;
+        if kind == 0 {
+            var n = tag >> 2;
+            if n >= 60 {
+                let more = n - 59;
+                if more > end - at {
+                    return false;
+                }
+                n = 0;
+                var i = 0;
+                while i < more {
+                    n = n | int_of(src[at + i]) << i * 8;
+                    i = i + 1;
+                }
+                at = at + more;
+            }
+            n = n + 1;
+            if n > end - at || n > size - made {
+                return false;
+            }
+            copy_into(out[made..made + n], src[at..at + n]);
+            at = at + n;
+            made = made + n;
+        } else {
+            var n = 1 + (tag >> 2);
+            var back = 0;
+            if kind == 1 {
+                if at >= end {
+                    return false;
+                }
+                n = 4 + (tag >> 2 & 7);
+                back = tag >> 5 << 8 | int_of(src[at]);
+                at = at + 1;
+            } else if kind == 2 {
+                if end - at < 2 {
+                    return false;
+                }
+                back = int_of(src[at]) | int_of(src[at + 1]) << 8;
+                at = at + 2;
+            } else {
+                if end - at < 4 {
+                    return false;
+                }
+                back = int_of(src[at]) | int_of(src[at + 1]) << 8 | int_of(src[at + 2]) << 16 | int_of(src[at + 3]) << 24;
+                at = at + 4;
+            }
+            if back == 0 || back > made || n > size - made {
+                return false;
+            }
+            if back >= n {
+                copy_within(out, made, made - back, n);
+            } else {
+                // the copy reads what it writes: a run
+                var i = 0;
+                while i < n {
+                    out[made + i] = out[made - back + i];
+                    i = i + 1;
+                }
+            }
+            made = made + n;
+        }
+    }
+    return made == size;
+}
+
+// The four bytes at `at`, which has eight.
+fn four[&s](src: &s [byte], at: int) -> [] int {
+    return load_le64(src, at) & 0xffffffff;
+}
+
+// How far `src` is the same from `back` as from `at`, which is after it; the first four bytes are known to be.
+fn alike[&s](src: &s [byte], back: int, at: int) -> [] int {
+    var n = 4;
+    var differ = 0;
+    while differ == 0 && at + n + 8 <= len(src) {
+        differ = load_le64(src, back + n) ^ load_le64(src, at + n);
+        if differ == 0 {
+            n = n + 8;
+        }
+    }
+    if differ != 0 {
+        return n + trailing_zeros(differ) / 8;
+    }
+    while at + n < len(src) && src[back + n] == src[at + n] {
+        n = n + 1;
+    }
+    return n;
+}
+
+// `text` as a literal at out[at..]; where it ends.
+fn literal[&t, &o](text: &t [byte], out: &!o [byte], at: int) -> [] int {
+    let n = len(text) - 1;
+    if n < 0 {
+        return at;
+    }
+    var to = at + 1;
+    if n < 60 {
+        out[at] = byte_of(n << 2);
+    } else {
+        var rest = n;
+        while rest > 0 {
+            out[to] = byte_of(rest & 255);
+            rest = rest >> 8;
+            to = to + 1;
+        }
+        // 60 says one byte of length, 61 two
+        out[at] = byte_of(58 + to - at << 2);
+    }
+    copy_into(out[to..to + len(text)], text);
+    return to + len(text);
+}
+
+// `n` bytes, at least four, from `back` before, which is less than 65536; where they end in `out`.
+fn copy[&o](back: int, n: int, out: &!o [byte], at: int) -> [] int {
+    var left = n;
+    var to = at;
+    while left > 0 {
+        // a copy is 64 bytes at most, and none is left of fewer than four
+        var size = left;
+        if left > 64 {
+            size = 64;
+            if left < 68 {
+                size = 60;
+            }
+        }
+        if size < 12 && back < 2048 {
+            out[to] = byte_of(1 | size - 4 << 2 | back >> 8 << 5);
+            out[to + 1] = byte_of(back & 255);
+            to = to + 2;
+        } else {
+            out[to] = byte_of(2 | size - 1 << 2);
+            out[to + 1] = byte_of(back & 255);
+            out[to + 2] = byte_of(back >> 8);
+            to = to + 3;
+        }
+        left = left - size;
+    }
+    return to;
+}
+
+// `src`, shorter than 4 GB, as a block. It finds what it can in one pass: each four bytes are looked for where the same ones,
+// or others with their hash, were last, and the more of them were not there the further it steps.
+pub fn encode[&h, &s](heap: &!h Heap, src: &s [byte]) -> [heap] buffer.Buffer {
+    var out = buffer.empty(heap, 16);
+    var rest = len(src);
+    while rest > 127 {
+        out = buffer.push(heap, out, byte_of(rest & 127 | 128));
+        rest = rest >> 7;
+    }
+    out = buffer.push(heap, out, byte_of(rest));
+    // a literal's head is five bytes at most, and a copy is never longer than what it stands for
+    out = buffer.reserve(heap, out, len(src) + len(src) / 6 + 32);
+    var slots = 256;
+    while slots < 16384 && slots < len(src) {
+        slots = slots * 2;
+    }
+    // where each hash was last, and one more
+    let table = box_slice(heap, slots, 0);
+    borrow mut table as &!t in {
+        borrow mut out as &!o in {
+            let last = contents(t);
+            let room = buffer.room(o);
+            var to = 0;
+            var from = 0;
+            var at = 0;
+            var missed = 32;
+            while at + 8 <= len(src) {
+                let v = four(src, at);
+                let slot = wrapping_mul(v, 2654435761) >> 18 & slots - 1;
+                let back = last[slot] - 1;
+                last[slot] = at + 1;
+                if back >= 0 && at - back < 65536 && four(src, back) == v {
+                    let n = alike(src, back, at);
+                    to = literal(src[from..at], room, to);
+                    to = copy(at - back, n, room, to);
+                    at = at + n;
+                    from = at;
+                    missed = 32;
+                } else {
+                    at = at + (missed >> 5);
+                    missed = missed + 1;
+                }
+            }
+            to = literal(src[from..len(src)], room, to);
+            buffer.filled(o, to);
+        }
+    }
+    unbox_slice(heap, table);
+    return out;
+}

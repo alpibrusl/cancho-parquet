@@ -261,7 +261,7 @@ fn finished[&h](heap: &!h Heap, w: writer.Writer, why: int) -> [heap] writer.Wri
 }
 
 fn test_columns_that_cannot_be[&h](heap: &!h Heap) -> [heap] int {
-    var w = writer.open(heap, false);
+    var w = writer.open(heap, writer.codec_of("none"));
     w = finished(heap, w, fault.column());
     w = given(heap, w, "x", fault.column());
     w = column(heap, w, "", "text", true, fault.column());
@@ -284,7 +284,7 @@ fn test_columns_that_cannot_be[&h](heap: &!h Heap) -> [heap] int {
 }
 
 fn test_a_refused_cell_is_not_there[&h](heap: &!h Heap) -> [heap] int {
-    var w = writer.open(heap, false);
+    var w = writer.open(heap, writer.codec_of("none"));
     w = column(heap, w, "n", "int64", false, 0);
     w = column(heap, w, "t", "text", true, 0);
     w = given(heap, w, "one", fault.cell());
@@ -319,9 +319,27 @@ fn test_a_refused_cell_is_not_there[&h](heap: &!h Heap) -> [heap] int {
     return 0;
 }
 
+// A codec that is not one of `codec_of`'s is none.
+fn test_the_codecs[&h](heap: &!h Heap) -> [heap] int {
+    test.assert_eq(writer.codec_of("none"), 0);
+    test.assert_eq(writer.codec_of("snappy"), 1);
+    test.assert_eq(writer.codec_of("gzip"), 2);
+    test.assert_eq(writer.codec_of("zstd"), 0 - 1);
+    test.assert_eq(writer.codec_of("GZIP"), 0 - 1);
+    var w = writer.open(heap, 7);
+    w = column(heap, w, "t", "text", false, 0);
+    w = given(heap, w, "plain to see", 0);
+    w = finished(heap, w, 0);
+    borrow w as &r in {
+        test.assert(bytes.find(writer.bytes(r), "plain to see") > 0);
+    }
+    writer.drop(heap, w);
+    return 0;
+}
+
 fn test_a_cell_has_a_longest[&h](heap: &!h Heap) -> [heap] int {
     let long = box_slice(heap, writer.most_cell() + 1, byte_of('x'));
-    var w = writer.open(heap, false);
+    var w = writer.open(heap, writer.codec_of("none"));
     w = column(heap, w, "t", "text", true, 0);
     borrow long as &r in {
         w = given(heap, w, contents(r), fault.too_large());
@@ -383,11 +401,12 @@ fn test_thrift_reads_back[&h](heap: &!h Heap) -> [heap] int {
 // Two cells that are together more than a page's megabyte are two pages.
 fn test_a_page_ends_before_it_is_too_long[&h](heap: &!h Heap) -> [heap] int {
     let cell = box_slice(heap, 900000, byte_of('x'));
-    var w = writer.open(heap, false);
+    var w = writer.open(heap, writer.codec_of("none"));
     w = column(heap, w, "t", "text", false, 0);
     borrow cell as &r in {
+        // two that are not the same, or they would be one in a dictionary
         w = given(heap, w, contents(r), 0);
-        w = given(heap, w, contents(r), 0);
+        w = given(heap, w, contents(r)[1..900000], 0);
     }
     unbox_slice(heap, cell);
     w = finished(heap, w, 0);

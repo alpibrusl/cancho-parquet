@@ -1,0 +1,342 @@
+edition 9;
+
+// What makes a file smaller: Snappy, runs and dictionaries, each held to what the reader makes of it. That other programs
+// read them is tests/written.py's.
+
+import parquet.dictionary;
+import parquet.runs;
+import parquet.snappy;
+import std.buffer;
+import std.bytes;
+import std.test;
+import std.vec;
+
+fn after(x: int) -> [] int {
+    var v = x ^ x << 13;
+    v = v ^ v >> 7 & 0x01ffffffffffffff;
+    return v ^ v << 17;
+}
+
+// How many bytes `data` is in Snappy, and that it comes back.
+fn back[&h, &d](heap: &!h Heap, data: &d [byte]) -> [heap] int {
+    let small = snappy.encode(heap, data);
+    var size = 0;
+    borrow small as &s in {
+        size = buffer.size(s);
+        let (said, at) = snappy.size_of(buffer.bytes(s));
+        test.assert_eq(said, len(data));
+        let out = box_slice(heap, len(data), byte_of(0));
+        borrow mut out as &!o in {
+            test.assert(snappy.decode(buffer.bytes(s), contents(o)));
+            test.assert(bytes.equal(contents(o), data));
+        }
+        unbox_slice(heap, out);
+    }
+    buffer.drop(heap, small);
+    return size;
+}
+
+// `n` bytes: noise of `letters` letters, and one time in `often` a piece of what is already there, or of it all if 0.
+fn noise[&h](heap: &!h Heap, seed: int, n: int, letters: int, often: int) -> [heap] Box[[byte]] {
+    let data = box_slice(heap, n, byte_of(0));
+    borrow mut data as &!d in {
+        let b = contents(d);
+        var x = seed;
+        var i = 0;
+        while i < n {
+            x = after(x);
+            if often > 0 && i > 0 && (x >> 20 & 0xffff) % often == 0 {
+                let from = (x >> 36 & 0xffffff) % i;
+                var left = 1 + (x >> 8 & 0xfff) % 200;
+                var k = from;
+                while left > 0 && i < n {
+                    b[i] = b[k];
+                    i = i + 1;
+                    k = k + 1;
+                    left = left - 1;
+                }
+            } else {
+                b[i] = byte_of((x >> 40 & 0xff) % letters);
+                i = i + 1;
+            }
+        }
+    }
+    return data;
+}
+
+fn test_snappy_of_every_short_length[&h](heap: &!h Heap) -> [heap] int {
+    var n = 0;
+    while n < 400 {
+        let a = noise(heap, 7 + n, n, 256, 0);
+        let b = noise(heap, 9 + n, n, 2, 9);
+        let c = noise(heap, 1, n, 1, 0);
+        borrow a as &r in {
+            test.assert(back(heap, contents(r)) <= n + 5);
+        }
+        borrow b as &r in {
+            back(heap, contents(r));
+        }
+        borrow c as &r in {
+            // one byte and then copies of it, of 64 bytes at most
+            test.assert(back(heap, contents(r)) <= 13 + n / 64 * 3);
+        }
+        unbox_slice(heap, a);
+        unbox_slice(heap, b);
+        unbox_slice(heap, c);
+        n = n + 1;
+    }
+    return 0;
+}
+
+fn test_snappy_of_long_texts[&h](heap: &!h Heap) -> [heap] int {
+    var i = 0;
+    while i < 60 {
+        let data = noise(heap, 77 + i, 1000 + i * i * 100, 3 + i * 4, 1 + i % 20);
+        borrow data as &r in {
+            back(heap, contents(r));
+        }
+        unbox_slice(heap, data);
+        i = i + 1;
+    }
+    // what cannot be smaller is hardly longer
+    let data = noise(heap, 5, 1000000, 256, 0);
+    borrow data as &r in {
+        test.assert(back(heap, contents(r)) < 1000100);
+    }
+    unbox_slice(heap, data);
+    return 0;
+}
+
+// What is there again is found. Through bytes that do not repeat it looks at fewer places the further it goes, so the first
+// time is short: 200 bytes, and then the same 200.
+fn test_snappy_finds_what_is_there_again[&h](heap: &!h Heap) -> [heap] int {
+    let part = noise(heap, 11, 200, 256, 0);
+    let data = box_slice(heap, 400, byte_of(0));
+    borrow part as &p in {
+        borrow mut data as &!d in {
+            copy_into(contents(d)[0..200], contents(p));
+            copy_into(contents(d)[200..400], contents(p));
+        }
+    }
+    borrow data as &d in {
+        test.assert(back(heap, contents(d)) < 220);
+    }
+    unbox_slice(heap, part);
+    unbox_slice(heap, data);
+    return 0;
+}
+
+// A copy says in 16 bits how far back it goes: the same 200 bytes are found 65,535 bytes later and not one byte further.
+fn test_snappy_goes_back_so_far[&h](heap: &!h Heap) -> [heap] int {
+    let data = box_slice(heap, 70000, byte_of(0));
+    let part = noise(heap, 3, 200, 256, 0);
+    var gap = 65534;
+    while gap < 65538 {
+        borrow mut data as &!d in {
+            let b = contents(d);
+            var i = 0;
+            while i < len(b) {
+                b[i] = byte_of(0);
+                i = i + 1;
+            }
+            borrow part as &p in {
+                copy_into(b[1000..1200], contents(p));
+                copy_into(b[1000 + gap..1200 + gap], contents(p));
+            }
+        }
+        borrow data as &d in {
+            let size = back(heap, contents(d));
+            if gap < 65536 {
+                test.assert(size < 3600);
+            } else {
+                test.assert(size > 3600);
+            }
+        }
+        gap = gap + 1;
+    }
+    unbox_slice(heap, part);
+    unbox_slice(heap, data);
+    return 0;
+}
+
+fn runs_back[&h, &v](heap: &!h Heap, values: &v [int], bits: int) -> [heap] int {
+    let b = runs.encode(heap, buffer.empty(heap, 8), values, bits);
+    var size = 0;
+    borrow b as &r in {
+        size = buffer.size(r);
+        region s {
+            let st = alloc_slice[s](runs.state(), 0);
+            test.assert(runs.begin(st, 0, size, bits));
+            var i = 0;
+            while i < len(values) {
+                test.assert_eq(runs.next(buffer.bytes(r), st), values[i]);
+                i = i + 1;
+            }
+            // nothing is after them but what fills the last eight
+            test.assert_eq(st[0], size);
+            test.assert(st[3] < 8);
+        }
+    }
+    buffer.drop(heap, b);
+    return size;
+}
+
+fn test_runs_come_back[&h](heap: &!h Heap) -> [heap] int {
+    let values = box_slice(heap, 3000, 0);
+    var x = 88172645463325252;
+    var round = 0;
+    while round < 4000 {
+        let bits = 1 + round % 32;
+        x = after(x);
+        let n = (x >> 8 & 0xffff) % (1 + round % 3000);
+        borrow mut values as &!v in {
+            let v2 = contents(v);
+            var i = 0;
+            while i < n {
+                x = after(x);
+                let one = x >> 20 & (1 << bits) - 1;
+                var left = 1;
+                if x >> 8 & 3 == 0 {
+                    left = 1 + (x >> 12 & 31);
+                }
+                while left > 0 && i < n {
+                    v2[i] = one;
+                    i = i + 1;
+                    left = left - 1;
+                }
+            }
+        }
+        borrow values as &v in {
+            runs_back(heap, contents(v)[0..n], bits);
+        }
+        round = round + 1;
+    }
+    borrow mut values as &!v in {
+        let v2 = contents(v);
+        var i = 0;
+        while i < 3000 {
+            v2[i] = 5;
+            i = i + 1;
+        }
+    }
+    borrow values as &v in {
+        // one run: its length in two bytes and the value in one; or in two, if it has nine bits
+        test.assert_eq(runs_back(heap, contents(v), 3), 3);
+        test.assert_eq(runs_back(heap, contents(v), 9), 4);
+        test.assert_eq(runs_back(heap, contents(v)[0..8], 3), 2);
+        test.assert_eq(runs_back(heap, contents(v)[0..7], 3), 4);
+        test.assert_eq(runs_back(heap, contents(v)[0..0], 3), 0);
+    }
+    borrow mut values as &!v in {
+        contents(v)[3] = 1;
+    }
+    borrow values as &v in {
+        // eight packed, the fourth of them a 1, and then a run of the rest
+        test.assert_eq(runs_back(heap, contents(v), 3), 1 + 3 + 2 + 1);
+    }
+    unbox_slice(heap, values);
+    return 0;
+}
+
+// The lowest eight bytes first, after `b`.
+fn eight[&h](heap: &!h Heap, b: buffer.Buffer, v: int) -> [heap] buffer.Buffer {
+    var out = b;
+    var i = 0;
+    while i < 8 {
+        out = buffer.push(heap, out, byte_of(v >> 8 * i & 255));
+        i = i + 1;
+    }
+    return out;
+}
+
+// Whether a column of `n` numbers, each `times` times, has a dictionary, which must then have them all. The numbers are the
+// first ones, or if `alike` ones that have one hash, but for its lowest bits.
+fn has_one[&h](heap: &!h Heap, n: int, times: int, alike: bool) -> [heap] bool {
+    var cells = buffer.empty(heap, 1024);
+    var ends = vec.empty(heap, 1024, 0);
+    var i = 0;
+    while i < n * times {
+        var v = i % n;
+        if alike {
+            // the hash undone: 8205140576077050685 is its factor's inverse
+            v = wrapping_mul(v, 8205140576077050685);
+            v = wrapping_mul(v ^ v >> 32 & 0xffffffff, 8205140576077050685);
+        }
+        cells = eight(heap, cells, v);
+        i = i + 1;
+        ends = vec.push(heap, ends, i * 16);
+    }
+    var good = false;
+    borrow cells as &c in {
+        borrow ends as &e in {
+            let d = dictionary.of(heap, buffer.bytes(c), contents(e.held)[0..vec.size(e)], 1, 0);
+            borrow d as &r in {
+                good = dictionary.found(r);
+                if good {
+                    test.assert_eq(dictionary.count(r), n);
+                    test.assert(bytes.equal(dictionary.plain(r), buffer.bytes(c)[0..n * 8]));
+                    let picks = dictionary.picks(r, 0, n * times);
+                    i = 0;
+                    while i < n * times {
+                        test.assert_eq(picks[i], i % n);
+                        i = i + 1;
+                    }
+                }
+            }
+            dictionary.drop(heap, d);
+        }
+    }
+    buffer.drop(heap, cells);
+    vec.drop(heap, ends);
+    return good;
+}
+
+fn test_a_dictionary_is_for_what_is_there_again[&h](heap: &!h Heap) -> [heap] int {
+    test.assert(has_one(heap, 1, 100, false));
+    test.assert(has_one(heap, 1000, 2, false));
+    test.assert(!has_one(heap, 1000, 1, false));
+    test.assert(!has_one(heap, 1, 2, false));
+    // 1 MB of values, and one more
+    test.assert(has_one(heap, 131072, 2, false));
+    test.assert(!has_one(heap, 131073, 2, false));
+    return 0;
+}
+
+// Numbers chosen to have one hash are found while they are few. With many the column goes without: 50,000 of them would take
+// some thousand million steps.
+fn test_values_chosen_to_have_one_hash[&h](heap: &!h Heap) -> [heap] int {
+    test.assert(has_one(heap, 900, 3, true));
+    test.assert(!has_one(heap, 1100, 3, true));
+    test.assert(!has_one(heap, 50000, 4, true));
+    return 0;
+}
+
+fn test_the_bits_of_a_pick[&h](heap: &!h Heap) -> [heap] int {
+    var n = 1;
+    while n < 70 {
+        var cells = buffer.empty(heap, 1024);
+        var ends = vec.empty(heap, 1024, 0);
+        var i = 0;
+        while i < n {
+            cells = eight(heap, cells, i);
+            i = i + 1;
+            ends = vec.push(heap, ends, i * 16);
+        }
+        borrow cells as &c in {
+            borrow ends as &e in {
+                let d = dictionary.of(heap, buffer.bytes(c), contents(e.held)[0..n], 1, 0);
+                borrow d as &r in {
+                    // the last one fits, and would not in a bit less, but that there is always one
+                    let bits = dictionary.bits(r);
+                    test.assert(n - 1 < 1 << bits);
+                    test.assert(bits == 1 || n - 1 >= 1 << bits - 1);
+                }
+                dictionary.drop(heap, d);
+            }
+        }
+        buffer.drop(heap, cells);
+        vec.drop(heap, ends);
+        n = n + 1;
+    }
+    return 0;
+}
