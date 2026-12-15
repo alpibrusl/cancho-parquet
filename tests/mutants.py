@@ -14,6 +14,13 @@ import sys
 import tempfile
 
 MUTANTS = [
+    # bare values (reader.open_bare): each is noticed by the judge's `bared`, or by every other check for `open`
+    ("reader", "return open_bare(heap, m, which, which[0..0]);", "return open_bare(heap, m, which, which);"),
+    ("column", "            } else if keep && bare {\n                values[cell / 3] = load_le64(words, 8 * k);", "            } else if false {\n                values[cell / 3] = load_le64(words, 8 * k);"),
+    ("column", "    if t[4] == meta.unsigned() && t[5] < 64 {\n        v = v & (1 << t[5]) - 1;", "    if false {\n        v = v & (1 << t[5]) - 1;"),
+    ("column", "    if t[0] == 1 {\n        v = le32_signed(src, from);\n    } else {\n        v = load_le64(src, from);\n    }\n    if t[4]", "    if t[0] == 99 {\n        v = le32_signed(src, from);\n    } else {\n        v = load_le64(src, from);\n    }\n    if t[4]"),
+    ("column", "    return kind == meta.signed() || kind == meta.decimal();", "    return kind == meta.signed();"),
+    ("column", "        return meta.of(m, c, 7) < 64;", "        return true;"),
     ("column", "if made > most && why == 0 {", "if false {"),
     ("column", "if why == 0 && made + 8 * i > most {", "if false {"),
     ("column", "        st[i] = st[size() + i];", "        st[i] = st[i];"),
@@ -30,7 +37,7 @@ MUTANTS = [
     ("column", "crc.crc32_of(src) != h[3]", "crc.crc32_of(src) < 0"),
     ("column", "if n > end - from - 4 {", "if n > end - from {"),
     ("column", "src[h[8]..bare]", "src[0..h[7]]"),
-    ("column", "v = v & (1 << t[5]) - 1;", "v = v & 0xffffffff;"),
+    ("column", "            v = v & (1 << t[5]) - 1;", "            v = v & 0xffffffff;"),
     ("column", "let k = written(src, from, to, t, out);\n                        if k < 0 {", "let k = written(src, from, to, t, out);\n                        if k < 0 - 1 {"),
     ("column", "if h[4] > st[c_left()] {", "if h[4] > st[c_left()] + 1000000 {"),
     ("text", "part = part + per;", "part = part + per - 1;"),
@@ -89,6 +96,8 @@ def main():
             b = subprocess.run([cancho, "build"] + sorted(glob.glob(d + "/*.cho")) + [os.path.join(d, "tool", "pq2csv.cho"), "--std", "-o", prog], capture_output=True, text=True)
             if not b.returncode:
                 b = subprocess.run([cancho, "build"] + sorted(glob.glob(d + "/*.cho")) + [os.path.join(root, "tests", "range.cho"), "--std", "-o", os.path.join(d, "range")], capture_output=True, text=True)
+            if not b.returncode:
+                b = subprocess.run([cancho, "build"] + sorted(glob.glob(d + "/*.cho")) + [os.path.join(root, "tests", "bare.cho"), "--std", "-o", os.path.join(d, "bare")], capture_output=True, text=True)
             if b.returncode:
                 print("FAILS  %s: %r does not build: %s" % (module, new, (b.stdout + b.stderr)[:300]))
                 bad += 1

@@ -1,0 +1,162 @@
+edition 9;
+
+// bare -- every column of a file, each asked for bare (`reader.open_bare`), for tests/judge.py: a row a line, its cells joined by
+// commas, a bare cell as `=` and its integer, a null as `null`, any other cell as its text in hex; then `status 0` or the fault's tag.
+//
+//     bare <file>
+
+import parquet.fault;
+import parquet.meta;
+import parquet.reader;
+import std.buffer;
+
+fn hex_digit(d: int) -> [] byte {
+    if d < 10 {
+        return byte_of('0' + d);
+    }
+    return byte_of('a' + d - 10);
+}
+
+// `v` as decimal digits, a minus first if it is negative (every int64, the smallest too)
+fn put_int[&h](heap: &!h Heap, out: buffer.Buffer, v: int) -> [heap] buffer.Buffer {
+    var o = out;
+    if v < 0 {
+        o = buffer.push(heap, o, byte_of('-'));
+    }
+    var digits = box_slice(heap, 20, 0);
+    var n = 0;
+    var x = v;
+    borrow mut digits as &!dw in {
+        while n == 0 || x != 0 {
+            var d = x % 10;
+            if d < 0 {
+                d = 0 - d;
+            }
+            contents(dw)[n] = d;
+            x = x / 10;
+            n = n + 1;
+        }
+    }
+    borrow digits as &dr in {
+        while n > 0 {
+            n = n - 1;
+            o = buffer.push(heap, o, byte_of('0' + contents(dr)[n]));
+        }
+    }
+    unbox_slice(heap, digits);
+    return o;
+}
+
+fn rows[&h, &i, &f](heap: &!h Heap, io: &!i Io, file: &!f File) -> [heap, io_write, file_read] int {
+    let (held, read) = reader.footer(heap, file);
+    var why = read;
+    borrow held as &m in {
+        if why == 0 {
+            let which = box_slice(heap, meta.count(m), 0);
+            let all = box_slice(heap, meta.count(m), 1);
+            borrow mut which as &!w in {
+                var c = 0;
+                while c < meta.count(m) {
+                    contents(w)[c] = c;
+                    c = c + 1;
+                }
+            }
+            borrow which as &w in {
+                borrow all as &a in {
+                    var r = reader.open_bare(heap, m, contents(w), contents(a));
+                    var going = true;
+                    while going {
+                        let (with, n, f) = reader.next(heap, file, m, r);
+                        r = with;
+                        why = f;
+                        going = n > 0 && f == 0;
+                        var out = buffer.empty(heap, 4096);
+                        borrow r as &rr in {
+                            let k = len(contents(w));
+                            var row = 0;
+                            while row < n {
+                                var i = 0;
+                                while i < k {
+                                    if i > 0 {
+                                        out = buffer.push(heap, out, byte_of(','));
+                                    }
+                                    let at = 3 * (row * k + i);
+                                    let flag = contents(rr.cells)[at + 2];
+                                    if flag == 1 {
+                                        out = buffer.append(heap, out, "null");
+                                    } else if flag == 2 {
+                                        out = buffer.push(heap, out, byte_of('='));
+                                        out = put_int(heap, out, contents(rr.values)[row * k + i]);
+                                    } else {
+                                        let text = reader.cell(rr, row, i);
+                                        var j = 0;
+                                        while j < len(text) {
+                                            out = buffer.push(heap, out, hex_digit(int_of(text[j]) >> 4));
+                                            out = buffer.push(heap, out, hex_digit(int_of(text[j]) & 15));
+                                            j = j + 1;
+                                        }
+                                    }
+                                    i = i + 1;
+                                }
+                                out = buffer.push(heap, out, byte_of('\n'));
+                                row = row + 1;
+                            }
+                        }
+                        borrow out as &o in {
+                            write_bytes(io, buffer.bytes(o));
+                        }
+                        buffer.drop(heap, out);
+                    }
+                    reader.drop(heap, r);
+                }
+            }
+            unbox_slice(heap, which);
+            unbox_slice(heap, all);
+        }
+    }
+    meta.drop(heap, held);
+    if why == 0 {
+        write_bytes(io, "status 0\n");
+    } else {
+        write_bytes(io, fault.tag(why));
+        write_bytes(io, "\n");
+    }
+    return 0;
+}
+
+fn main(world: World) -> [] int {
+    let Split { io, ffi, fs, heap, args, net, clock, signals, exec, tty } = split(world);
+    release(ffi);
+    release(net);
+    release(clock);
+    release(signals);
+    release(exec);
+    release(tty);
+    var o = io;
+    var h = heap;
+    borrow mut o as &!i in {
+        borrow mut h as &!hh in {
+            borrow args as &g in {
+                borrow fs as &f in {
+                    match open_read(f, arg(g, 1)) {
+                        Opened::Failed(e) => {
+                            write_bytes(i, "not opened\n");
+                        }
+                        Opened::Ok(opened) => {
+                            var file = opened;
+                            borrow mut file as &!ff in {
+                                rows(hh, i, ff);
+                            }
+                            file_close(file);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    release(o);
+    release(h);
+    release(args);
+    release(fs);
+    return 0;
+}

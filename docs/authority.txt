@@ -11,13 +11,15 @@ never touches
     signals
     other programs
     foreign code
-provably pure (125 of 242)
+provably pure (128 of 247)
     bad
+    bare_kind
     base
     boolean
     bytes
     bytes
     c_at
+    c_bare
     c_bit
     c_codec
     c_column
@@ -134,6 +136,7 @@ provably pure (125 of 242)
     usable
     uuid
     value
+    value_of
     values
     wide
     width
