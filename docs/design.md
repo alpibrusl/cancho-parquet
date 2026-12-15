@@ -149,6 +149,14 @@ lent, 16 MB, and says how much it wrote.
   by index within a batch and look the text up once an index.
 - **Some row groups alone** (`reader.open_bare_groups`) is `open_bare` with its first and last row group moved: each
   thread of a program can read row groups of its own with a `File` of its own, and a group past the file's last has no rows.
+- **What a writer says of a row group** (`meta.chunk`, fields 4 to 9) is read from the footer and from nothing else: the
+  least and the most value of an integer column (a signed one, an unsigned one of fewer than 64 bits, a decimal or date or
+  time or timestamp stored as an integer) as `open_bare` gives them, when the writer wrote both, from the statistics or from
+  the older fields an unsigned column cannot use; its nulls, or -1; its dictionary's offset; and 1 when the writer says every
+  data page is of the dictionary. An unsigned column of 64 bits, a float and text have no least and most here: their order
+  is not an integer's. `reader.longest` reads one page header, the dictionary's, and says no value of the chunk is longer than
+  that page's data less 4 bytes; it says nothing (-1) of a column with a page written plain. The judge's `stated` checks both
+  against PyArrow's tables, written with and without statistics.
 - **The threads run in waves**, and the slots are written as each thread is joined: the deepest call of the recursion
   that starts them is the first range. A wave waits for its slowest thread; there is no queue between threads in the
   language, so nothing steals work.
