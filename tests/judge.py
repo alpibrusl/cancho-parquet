@@ -384,11 +384,11 @@ def bared(prog, d):
         for r in range(t.num_rows if wrong is None else 0):
             got = lines[r].split(b",")
             for i, f in enumerate(t.schema):
-                v = t.column(i)[r].as_py()
-                if v is None:
+                # (as_py only of a bare column: PyArrow refuses some times in nanoseconds)
+                if not t.column(i)[r].is_valid:
                     want = b"null"
                 elif bare_kind(f):
-                    want = b"=%d" % integer(v, f.type)
+                    want = b"=%d" % integer(t.column(i)[r].as_py(), f.type)
                 else:
                     want = whole[r][i].hex().encode()
                 if got[i] != want and wrong is None:
