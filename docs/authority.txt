@@ -11,7 +11,7 @@ never touches
     signals
     other programs
     foreign code
-provably pure (128 of 247)
+provably pure (129 of 249)
     bad
     bare_kind
     base
@@ -72,6 +72,7 @@ provably pure (128 of 247)
     group_count
     held
     index
+    index_kind
     int96
     io
     is_gzip

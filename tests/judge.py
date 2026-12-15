@@ -354,8 +354,10 @@ def ranges(prog, d):
 
 def bared(prog, d):
     """What `reader.open_bare` gives (tests/bare.cho, built beside pq2csv as `bare`): every column of the table of every type
-    asked for bare, in every encoding. A signed integer, an unsigned one of fewer than 64 bits and a decimal stored as an
-    integer are their integers (the unscaled value of a decimal), and every other column is the text pq2csv prints."""
+    asked for bare, and every column of text or bytes asked for its dictionary indexes, in every encoding. A signed integer, an
+    unsigned one of fewer than 64 bits and a decimal stored as an integer are their integers (the unscaled value of a decimal),
+    and every other column is the text pq2csv prints. An index is -1 for a null and for a file with no dictionaries; with them,
+    in each row group one text has one index and two texts two."""
     tool = os.path.join(os.path.dirname(prog), "bare")
     path = os.path.join(d, "b.parquet")
     rng = random.Random(8)
@@ -372,18 +374,49 @@ def bared(prog, d):
             return int(v.scaleb(ty.scale))
         return int(v)
 
-    for codec, version, dictionary in (("none", "1.0", True), ("snappy", "2.0", True), ("gzip", "1.0", False), ("snappy", "2.0", False)):
+    # the last: a dictionary of 200 bytes at most, after which PyArrow writes the rest of the chunk plain: those cells have no index
+    for codec, version, dictionary, most in (("none", "1.0", True, None), ("snappy", "2.0", True, None), ("gzip", "1.0", False, None), ("snappy", "2.0", False, None),
+                                             ("none", "1.0", True, 200)):
         pq.write_table(t, path, compression=codec, data_page_version=version, use_dictionary=dictionary, store_decimal_as_integer=True,
-                       data_page_size=4096, row_group_size=200)
+                       data_page_size=4096 if most is None else 100, row_group_size=200, **({} if most is None else {"dictionary_pagesize_limit": most, "write_batch_size": 10}))
+        plain_after = 0
         whole = parsed(run(prog, [path])[1])[1:]
         code, out, err = run(tool, [path])
         lines = out.split(b"\n")
+        groups = [int(l.split(b" ")[1]) for l in lines if l.startswith(b"group ")]
+        lines = [l for l in lines if not l.startswith(b"group ")]
+        group_of = []
+        for l in out.split(b"\n"):
+            if l.startswith(b"group "):
+                g = int(l.split(b" ")[1])
+            elif l and not l.startswith(b"status") and not l.startswith(b"parquet."):
+                group_of.append(g)
+        indexed = [pa.types.is_string(f.type) or pa.types.is_binary(f.type) for f in t.schema]
+        seen = {}
         wrong = None
+        if groups != sorted(groups):
+            wrong = ("the groups", groups[:20])
         if lines[-2:] != [b"status 0", b""] or len(lines) - 2 != t.num_rows:
             wrong = ("the rows", len(lines), out[-80:])
         for r in range(t.num_rows if wrong is None else 0):
             got = lines[r].split(b",")
             for i, f in enumerate(t.schema):
+                if indexed[i]:
+                    got[i], _, k = got[i].partition(b"#")
+                    k = int(k)
+                    valid = t.column(i)[r].is_valid
+                    if not valid or not dictionary:
+                        if k != -1 and wrong is None:
+                            wrong = (f.name, r, "an index where there is no word", k)
+                    else:
+                        text = got[i]
+                        if k == -1 and most is not None:
+                            plain_after += 1
+                            continue
+                        by_k = seen.setdefault((i, group_of[r], "k"), {})
+                        by_text = seen.setdefault((i, group_of[r], "text"), {})
+                        if (k < 0 or by_k.setdefault(k, text) != text or by_text.setdefault(text, k) != k) and wrong is None:
+                            wrong = (f.name, r, "an index that is not its word's", k)
                 # (as_py only of a bare column: PyArrow refuses some times in nanoseconds)
                 if not t.column(i)[r].is_valid:
                     want = b"null"
@@ -393,8 +426,10 @@ def bared(prog, d):
                     want = whole[r][i].hex().encode()
                 if got[i] != want and wrong is None:
                     wrong = (f.name, r, got[i][:60], want[:60])
-        held("%s, version %s, %s: a bare column is its integers, any other its text" % (codec, version, "dictionaries" if dictionary else "plain"),
-             wrong is None, wrong)
+        if most is not None and plain_after == 0 and wrong is None:
+            wrong = "no chunk was written plain after its dictionary: the case is not made"
+        held("%s, version %s, %s: a bare column is its integers, any other its text, a text its index" % (codec, version, "dictionaries" if dictionary else "plain")
+             + ("" if most is None else ", and none after the dictionary is full"), wrong is None, wrong)
 
 
 def generated(prog, d):

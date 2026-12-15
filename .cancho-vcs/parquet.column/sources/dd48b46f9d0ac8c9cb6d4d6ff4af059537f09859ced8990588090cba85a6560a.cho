@@ -144,6 +144,19 @@ pub fn set_bare[&c](c: &!c Column) -> [] int {
     return 0;
 }
 
+// Whether column c can be given with its dictionary indexes (`set_indexed`): a column of text or bytes, not repeated.
+pub fn index_kind[&m](m: &m meta.Meta, c: int) -> [] bool {
+    return meta.of(m, c, 5) == 0 && meta.of(m, c, 2) == 6 && meta.of(m, c, 6) == meta.bytes();
+}
+
+// Ask for the column's dictionary indexes: each cell is its text as before, and values[cell / 3] is the index of its word in
+// the dictionary of its row group, or -1 for a null or a cell of a page that has no dictionary (a writer may stop using it).
+// Only for a column that `index_kind` takes, before its first page.
+pub fn set_indexed[&c](c: &!c Column) -> [] int {
+    contents(c.st)[c_bare()] = 2;
+    return 0;
+}
+
 // The integer of the plain value at src[from..]: `t` is the column's line of the schema (a `bare_kind` column).
 fn value_of[&s, &t](src: &s [byte], from: int, t: &t [int]) -> [] int {
     var v = 0;
@@ -843,6 +856,7 @@ fn cells_of[&h, &p, &w, &e, &s, &o, &l, &v](heap: &!h Heap, src: &p [byte], word
     let end = st[c_to()];
     let as_is = kind == meta.bytes();
     let bare = st[c_bare()] == 1;
+    let indexed = st[c_bare()] == 2 && keep;
     var from = st[c_from()];
     var made = 0;
     borrow out as &o in {
@@ -861,6 +875,9 @@ fn cells_of[&h, &p, &w, &e, &s, &o, &l, &v](heap: &!h Heap, src: &p [byte], word
         }
         cells[cell] = made;
         cells[cell + 2] = 0;
+        if indexed {
+            values[cell / 3] = 0 - 1;
+        }
         if why != 0 {
         } else if !here {
             cells[cell + 2] = 1;
@@ -872,6 +889,9 @@ fn cells_of[&h, &p, &w, &e, &s, &o, &l, &v](heap: &!h Heap, src: &p [byte], word
                 values[cell / 3] = load_le64(words, 8 * k);
                 cells[cell + 2] = 2;
             } else if keep {
+                if indexed {
+                    values[cell / 3] = k;
+                }
                 var a = 0;
                 if k > 0 {
                     a = vec.get(ends, k - 1);

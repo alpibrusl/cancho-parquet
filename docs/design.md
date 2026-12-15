@@ -143,6 +143,10 @@ lent, 16 MB, and says how much it wrote.
   and makes no text: its cell is marked 2 and the integer is in `values`, at the cell's place over 3. A dictionary of such a
   column holds 8 bytes a word. A program that only adds or compares integers, as `table` does for a group, is spared writing
   them as digits and reading them back. A null is a null as before.
+- **A column with its indexes** (`reader.open_bare`, 2; a column of text or bytes) is made text as before, and each cell's
+  place in `values` is the index of its word in the dictionary of its row group, or -1 for a null and for a page written
+  plain (a writer may stop using a dictionary that grew too large). A batch is in one row group, so a program can count
+  by index within a batch and look the text up once an index.
 - **The threads run in waves**, and the slots are written as each thread is joined: the deepest call of the recursion
   that starts them is the first range. A wave waits for its slowest thread; there is no queue between threads in the
   language, so nothing steals work.

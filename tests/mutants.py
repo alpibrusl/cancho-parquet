@@ -21,6 +21,11 @@ MUTANTS = [
     ("column", "    if t[0] == 1 {\n        v = le32_signed(src, from);\n    } else {\n        v = load_le64(src, from);\n    }\n    if t[4]", "    if t[0] == 99 {\n        v = le32_signed(src, from);\n    } else {\n        v = load_le64(src, from);\n    }\n    if t[4]"),
     ("column", "    return kind == meta.signed() || kind == meta.decimal();", "    return kind == meta.signed();"),
     ("column", "        return meta.of(m, c, 7) < 64;", "        return true;"),
+    # dictionary indexes (reader.open_bare, 2): each is noticed by the judge's `bared`
+    ("column", "                if indexed {\n                    values[cell / 3] = k;", "                if false {\n                    values[cell / 3] = k;"),
+    ("column", "                    values[cell / 3] = k;", "                    values[cell / 3] = 0;"),
+    ("column", "        if indexed {\n            values[cell / 3] = 0 - 1;", "        if false {\n            values[cell / 3] = 0 - 1;"),
+    ("reader", "bare[i] == 2 && column.index_kind(m, which[i])", "bare[i] == 3 && column.index_kind(m, which[i])"),
     ("column", "if made > most && why == 0 {", "if false {"),
     ("column", "if why == 0 && made + 8 * i > most {", "if false {"),
     ("column", "        st[i] = st[size() + i];", "        st[i] = st[i];"),

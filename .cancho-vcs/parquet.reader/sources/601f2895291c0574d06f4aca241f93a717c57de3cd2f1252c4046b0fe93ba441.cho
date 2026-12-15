@@ -153,8 +153,15 @@ pub fn bare_kind[&m](m: &m meta.Meta, c: int) -> [] bool {
     return column.bare_kind(m, c);
 }
 
+// Whether column c can be given with its dictionary indexes (`open_bare`, 2): a column of text or bytes.
+pub fn index_kind[&m](m: &m meta.Meta, c: int) -> [] bool {
+    return column.index_kind(m, c);
+}
+
 // `open`, with the columns i whose bare[i] is 1 given bare where `bare_kind` takes them: such a cell that is not null is
 // marked 2 and has no text, and its integer (the unscaled value of a decimal) is values[its place / 3].
+// A column whose bare[i] is 2, where `index_kind` takes it, keeps its text, and values[its place / 3] is the index of its word in
+// the dictionary of the batch's row group, or -1 for a null and a cell of a page written plain.
 pub fn open_bare[&h, &m, &w, &b](heap: &!h Heap, m: &m meta.Meta, which: &w [int], bare: &b [int]) -> [heap] Rows {
     var columns = list.List::Empty;
     var i = len(which);
@@ -164,6 +171,10 @@ pub fn open_bare[&h, &m, &w, &b](heap: &!h Heap, m: &m meta.Meta, which: &w [int
         if i < len(bare) && bare[i] == 1 && column.bare_kind(m, which[i]) {
             borrow mut c as &!cw in {
                 column.set_bare(cw);
+            }
+        } else if i < len(bare) && bare[i] == 2 && column.index_kind(m, which[i]) {
+            borrow mut c as &!cw in {
+                column.set_indexed(cw);
             }
         }
         columns = list.push(heap, columns, c);
