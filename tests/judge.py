@@ -430,6 +430,23 @@ def bared(prog, d):
             wrong = "no chunk was written plain after its dictionary: the case is not made"
         held("%s, version %s, %s: a bare column is its integers, any other its text, a text its index" % (codec, version, "dictionaries" if dictionary else "plain")
              + ("" if most is None else ", and none after the dictionary is full"), wrong is None, wrong)
+        # `open_bare_groups`: the rows of some row groups alone are those of the whole read, from the first of the first group on
+        ngroups = pq.ParquetFile(path).num_row_groups
+        # (a `group` line begins each batch, and a row group may be read in several)
+        tagged = []
+        for l in out.split(b"\n"):
+            if l.startswith(b"group "):
+                g = int(l.split(b" ")[1])
+            if l and not l.startswith(b"status") and not l.startswith(b"parquet."):
+                tagged.append((g, l))
+        apart = None
+        for first, to in ((0, 1), (1, 2), (0, ngroups), (1, ngroups - 1), (ngroups - 1, ngroups), (ngroups - 1, ngroups + 5), (2, 2), (ngroups, ngroups + 1)):
+            code2, out2, _ = run(tool, [path, str(first), str(to)])
+            want = [l for g, l in tagged if first <= g < to]
+            if code2 != 0 or out2.split(b"\n") != want + [b"status 0", b""]:
+                apart = apart or (first, to, code2, out2[:80])
+        held("%s, version %s, %s: the row groups from one to another alone are what the whole read gives of them" % (codec, version, "dictionaries" if dictionary else "plain"),
+             apart is None, apart)
 
 
 def generated(prog, d):

@@ -66,7 +66,8 @@ nothing. `src/reader.cho` gives a file's rows up to 1,024 at a time, each cell t
 library opens nothing; `reader.open_at` gives the rows of a range of one row group, and passes over the pages before it by their
 headers. `reader.open_bare` gives the integer columns a program names as their integers, with no text: a signed integer, an
 unsigned one of fewer than 64 bits, and a decimal stored as an integer (its unscaled value); and a column of text with, beside
-each cell's text, the index of its word in its row group's dictionary. `docs/design.md` says how it is made,
+each cell's text, the index of its word in its row group's dictionary; `reader.open_bare_groups` gives the same of some row
+groups alone, for a program that reads row groups on threads of its own. `docs/design.md` says how it is made,
 what it refuses and the most memory it takes.
 
 It is published as a store a module in `.cancho-vcs`, which a project depends on by commit:

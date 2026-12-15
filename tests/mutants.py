@@ -21,6 +21,9 @@ MUTANTS = [
     ("column", "    if t[0] == 1 {\n        v = le32_signed(src, from);\n    } else {\n        v = load_le64(src, from);\n    }\n    if t[4]", "    if t[0] == 99 {\n        v = le32_signed(src, from);\n    } else {\n        v = load_le64(src, from);\n    }\n    if t[4]"),
     ("column", "    return kind == meta.signed() || kind == meta.decimal();", "    return kind == meta.signed();"),
     ("column", "        return meta.of(m, c, 7) < 64;", "        return true;"),
+    # row groups alone (reader.open_bare_groups): each is noticed by the judge's `bared`
+    ("reader", "last: to, skip: 0, limit: 0 - 1", "last: to + 1, skip: 0, limit: 0 - 1"),
+    ("reader", "group: from - 1, left: 0, stride: stride, weight: weight, fault_in: fault_in, last: to", "group: from, left: 0, stride: stride, weight: weight, fault_in: fault_in, last: to"),
     # dictionary indexes (reader.open_bare, 2): each is noticed by the judge's `bared`
     ("column", "                if indexed {\n                    values[cell / 3] = k;", "                if false {\n                    values[cell / 3] = k;"),
     ("column", "                    values[cell / 3] = k;", "                    values[cell / 3] = 0;"),

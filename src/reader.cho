@@ -8,6 +8,8 @@ module parquet.reader;
 //     readable(m, c)                0, or why column c cannot be read
 //     open(heap, m, which)          rows of the columns `which`, at the file's first
 //     open_at(heap, m, which, g, first, count)   `count` of them, from row `first` of row group `g`
+//     open_bare(heap, m, which, bare)   some columns as integers (1) or with dictionary indexes (2)
+//     open_bare_groups(heap, m, which, bare, from, to)   the same, of row groups `from` to `to` - 1
 //     next(heap, file, m, rows)     the next rows: how many, then cell(rows, row, i) and is_null(rows, row, i)
 
 import parquet.column;
@@ -180,6 +182,13 @@ pub fn open_bare[&h, &m, &w, &b](heap: &!h Heap, m: &m meta.Meta, which: &w [int
         columns = list.push(heap, columns, c);
     }
     return Rows { columns: columns, text: buffer.empty(heap, 65536), cells: box_slice(heap, most() * len(which) * 3, 0), values: box_slice(heap, most() * len(which), 0), raw: buffer.empty(heap, 65536), wanted: len(which), group: 0 - 1, left: 0, stride: most(), weight: 0, fault_in: 0 - 1, last: meta.group_count(m), skip: 0, limit: 0 - 1 };
+}
+
+// `open_bare` for the rows of row groups `from` to `to` - 1 alone (for a program that reads row groups on threads of its own).
+pub fn open_bare_groups[&h, &m, &w, &b](heap: &!h Heap, m: &m meta.Meta, which: &w [int], bare: &b [int], from: int, to: int) -> [heap] Rows {
+    // (a group past the file's last has no rows: `next` finds none there, as for `open_at`)
+    let Rows { columns, text, cells, values, raw, wanted, group, left, stride, weight, fault_in, last, skip, limit } = open_bare(heap, m, which, bare);
+    return Rows { columns: columns, text: text, cells: cells, values: values, raw: raw, wanted: wanted, group: from - 1, left: 0, stride: stride, weight: weight, fault_in: fault_in, last: to, skip: 0, limit: 0 - 1 };
 }
 
 // Rows of the columns `which` from row `first` of row group `g` on, `count` of them at most and none of another group. The rows
