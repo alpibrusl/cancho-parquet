@@ -139,6 +139,10 @@ lent, 16 MB, and says how much it wrote.
 - **A range that begins inside a row group** (`reader.open_at`) reads its columns' dictionaries, passes over every page whose
   rows are all before it by its header alone, and reads the one page it begins in without making text of the rows before.
   So many threads can share a row group of a million rows, which is PyArrow's.
+- **A bare column** (`reader.open_bare`) is decoded as it is for text, but a value is the integer of its 4 or 8 bytes
+  and makes no text: its cell is marked 2 and the integer is in `values`, at the cell's place over 3. A dictionary of such a
+  column holds 8 bytes a word. A program that only adds or compares integers, as `table` does for a group, is spared writing
+  them as digits and reading them back. A null is a null as before.
 - **The threads run in waves**, and the slots are written as each thread is joined: the deepest call of the recursion
   that starts them is the first range. A wave waits for its slowest thread; there is no queue between threads in the
   language, so nothing steals work.

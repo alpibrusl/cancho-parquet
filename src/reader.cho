@@ -23,6 +23,8 @@ pub res struct Rows {
     // order the columns were wanted
     text: buffer.Buffer,
     cells: Box[[int]],
+    // for a cell whose third int is 2, a bare value (`open_bare`): its integer, at the cell's place over 3
+    values: Box[[int]],
     raw: buffer.Buffer,
     wanted: int,
     group: int,
@@ -142,41 +144,61 @@ pub fn readable[&m](m: &m meta.Meta, c: int) -> [] int {
 
 // Rows of the columns `which`, in that order. Each must be `readable`.
 pub fn open[&h, &m, &w](heap: &!h Heap, m: &m meta.Meta, which: &w [int]) -> [heap] Rows {
+    return open_bare(heap, m, which, which[0..0]);
+}
+
+// Whether column c's values can be given bare (`open_bare`): a signed integer, an unsigned one of fewer than 64 bits, or a
+// decimal stored as an integer.
+pub fn bare_kind[&m](m: &m meta.Meta, c: int) -> [] bool {
+    return column.bare_kind(m, c);
+}
+
+// `open`, with the columns i whose bare[i] is 1 given bare where `bare_kind` takes them: such a cell that is not null is
+// marked 2 and has no text, and its integer (the unscaled value of a decimal) is values[its place / 3].
+pub fn open_bare[&h, &m, &w, &b](heap: &!h Heap, m: &m meta.Meta, which: &w [int], bare: &b [int]) -> [heap] Rows {
     var columns = list.List::Empty;
     var i = len(which);
     while i > 0 {
         i = i - 1;
-        columns = list.push(heap, columns, column.empty(heap, m, which[i]));
+        var c = column.empty(heap, m, which[i]);
+        if i < len(bare) && bare[i] == 1 && column.bare_kind(m, which[i]) {
+            borrow mut c as &!cw in {
+                column.set_bare(cw);
+            }
+        }
+        columns = list.push(heap, columns, c);
     }
-    return Rows { columns: columns, text: buffer.empty(heap, 65536), cells: box_slice(heap, most() * len(which) * 3, 0), raw: buffer.empty(heap, 65536), wanted: len(which), group: 0 - 1, left: 0, stride: most(), weight: 0, fault_in: 0 - 1, last: meta.group_count(m), skip: 0, limit: 0 - 1 };
+    return Rows { columns: columns, text: buffer.empty(heap, 65536), cells: box_slice(heap, most() * len(which) * 3, 0), values: box_slice(heap, most() * len(which), 0), raw: buffer.empty(heap, 65536), wanted: len(which), group: 0 - 1, left: 0, stride: most(), weight: 0, fault_in: 0 - 1, last: meta.group_count(m), skip: 0, limit: 0 - 1 };
 }
 
 // Rows of the columns `which` from row `first` of row group `g` on, `count` of them at most and none of another group. The rows
 // before are read, as they must be to find where the first is, but made into no text.
 pub fn open_at[&h, &m, &w](heap: &!h Heap, m: &m meta.Meta, which: &w [int], g: int, first: int, count: int) -> [heap] Rows {
-    let Rows { columns, text, cells, raw, wanted, group, left, stride, weight, fault_in, last, skip, limit } = open(heap, m, which);
+    let Rows { columns, text, cells, values, raw, wanted, group, left, stride, weight, fault_in, last, skip, limit } = open(heap, m, which);
     var end = g + 1;
     if end > last {
         end = last;
     }
-    return Rows { columns: columns, text: text, cells: cells, raw: raw, wanted: wanted, group: g - 1, left: 0, stride: stride, weight: weight, fault_in: fault_in, last: end, skip: first, limit: count };
+    return Rows { columns: columns, text: text, cells: cells, values: values, raw: raw, wanted: wanted, group: g - 1, left: 0, stride: stride, weight: weight, fault_in: fault_in, last: end, skip: first, limit: count };
 }
 
 pub fn drop[&h](heap: &!h Heap, given: Rows) -> [heap] int {
-    let Rows { columns, text, cells, raw, wanted, group, left, stride, weight, fault_in, last, skip, limit } = given;
+    let Rows { columns, text, cells, values, raw, wanted, group, left, stride, weight, fault_in, last, skip, limit } = given;
     drop_all(heap, columns);
     buffer.drop(heap, text);
     unbox_slice(heap, cells);
+    unbox_slice(heap, values);
     return buffer.drop(heap, raw);
 }
 
 // The next rows: how many, 0 at the file's end, or a fault (the second int, not 0). They are never of two pages of a column,
 // so a call can give few.
 pub fn next[&h, &f, &m](heap: &!h Heap, file: &!f File, m: &m meta.Meta, given: Rows) -> [heap, file_read] (Rows, int, int) {
-    let Rows { columns, text, cells, raw, wanted, group, left, stride, weight, fault_in, last, skip, limit } = given;
+    let Rows { columns, text, cells, values, raw, wanted, group, left, stride, weight, fault_in, last, skip, limit } = given;
     var held = columns;
     var out = text;
     var grid = cells;
+    var vals = values;
     var room = raw;
     var g = group;
     var rows = left;
@@ -237,11 +259,13 @@ pub fn next[&h, &f, &m](heap: &!h Heap, file: &!f File, m: &m meta.Meta, given: 
             buffer.clear(w);
         }
         borrow mut grid as &!gw in {
-            let Pass { these, lent, count, holds, stopped, place } = texts(heap, held, out, contents(gw), wanted, n, most);
-            held = these;
-            out = lent;
-            why = stopped;
-            bad = place;
+            borrow mut vals as &!vw in {
+                let Pass { these, lent, count, holds, stopped, place } = texts(heap, held, out, contents(gw), contents(vw), wanted, n, most);
+                held = these;
+                out = lent;
+                why = stopped;
+                bad = place;
+            }
         }
         going = why == column.full();
         if going && n == 1 {
@@ -260,7 +284,7 @@ pub fn next[&h, &f, &m](heap: &!h Heap, file: &!f File, m: &m meta.Meta, given: 
     if pace > most() {
         pace = most();
     }
-    return (Rows { columns: held, text: out, cells: grid, raw: room, wanted: wanted, group: g, left: rows - n, stride: pace, weight: all, fault_in: bad, last: last, skip: passing, limit: cap }, n, why);
+    return (Rows { columns: held, text: out, cells: grid, values: vals, raw: room, wanted: wanted, group: g, left: rows - n, stride: pace, weight: all, fault_in: bad, last: last, skip: passing, limit: cap }, n, why);
 }
 
 // Every column at a page with values, and marked there: how many rows they all have, `n` at most. `begin`: at the first page
@@ -324,7 +348,7 @@ fn pages[&h, &f, &m](heap: &!h Heap, file: &!f File, m: &m meta.Meta, columns: l
 }
 
 // The cells of the next `n` rows, which every column's page has. At `column.full()` every column is back where it was.
-fn texts[&h, &l](heap: &!h Heap, columns: list.List[column.Column], text: buffer.Buffer, cells: &!l [int], wanted: int, n: int, most: int) -> [heap] Pass {
+fn texts[&h, &l, &v](heap: &!h Heap, columns: list.List[column.Column], text: buffer.Buffer, cells: &!l [int], values: &!v [int], wanted: int, n: int, most: int) -> [heap] Pass {
     var todo = columns;
     var done = list.List::Empty;
     var out = text;
@@ -341,7 +365,7 @@ fn texts[&h, &l](heap: &!h Heap, columns: list.List[column.Column], text: buffer
                 todo = rest;
                 var c = one;
                 if why == 0 {
-                    let (with, t, w) = column.fill(heap, c, out, cells, i * 3, wanted * 3, n, most);
+                    let (with, t, w) = column.fill(heap, c, out, cells, values, i * 3, wanted * 3, n, most);
                     c = with;
                     out = t;
                     why = w;

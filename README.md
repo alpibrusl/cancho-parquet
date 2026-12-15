@@ -64,7 +64,9 @@ machine, 260 MB of CSV, 5 million rows of seven columns, becomes 86 MB of Parque
 `src/writer.cho` takes a file's columns and then its cells, each text, and gives the bytes to write; it opens and writes
 nothing. `src/reader.cho` gives a file's rows up to 1,024 at a time, each cell text, to a program that opened the file itself; the
 library opens nothing; `reader.open_at` gives the rows of a range of one row group, and passes over the pages before it by their
-headers. `docs/design.md` says how it is made, what it refuses and the most memory it takes.
+headers. `reader.open_bare` gives the integer columns a program names as their integers, with no text: a signed integer, an
+unsigned one of fewer than 64 bits, and a decimal stored as an integer (its unscaled value). `docs/design.md` says how it is made,
+what it refuses and the most memory it takes.
 
 It is published as a store a module in `.cancho-vcs`, which a project depends on by commit:
 

@@ -352,6 +352,51 @@ def ranges(prog, d):
     held("a range after a page that has more values than its chunk is refused", out == b"parquet.damaged-page\n", out[-80:])
 
 
+def bared(prog, d):
+    """What `reader.open_bare` gives (tests/bare.cho, built beside pq2csv as `bare`): every column of the table of every type
+    asked for bare, in every encoding. A signed integer, an unsigned one of fewer than 64 bits and a decimal stored as an
+    integer are their integers (the unscaled value of a decimal), and every other column is the text pq2csv prints."""
+    tool = os.path.join(os.path.dirname(prog), "bare")
+    path = os.path.join(d, "b.parquet")
+    rng = random.Random(8)
+    t = made(rng, 500, 0.15).drop(["pair"])
+
+    def bare_kind(f):
+        ty = f.type
+        if pa.types.is_signed_integer(ty) or (pa.types.is_unsigned_integer(ty) and ty.bit_width < 64):
+            return True
+        return pa.types.is_decimal(ty) and ty.precision <= 18
+
+    def integer(v, ty):
+        if pa.types.is_decimal(ty):
+            return int(v.scaleb(ty.scale))
+        return int(v)
+
+    for codec, version, dictionary in (("none", "1.0", True), ("snappy", "2.0", True), ("gzip", "1.0", False), ("snappy", "2.0", False)):
+        pq.write_table(t, path, compression=codec, data_page_version=version, use_dictionary=dictionary, store_decimal_as_integer=True,
+                       data_page_size=4096, row_group_size=200)
+        whole = parsed(run(prog, [path])[1])[1:]
+        code, out, err = run(tool, [path])
+        lines = out.split(b"\n")
+        wrong = None
+        if lines[-2:] != [b"status 0", b""] or len(lines) - 2 != t.num_rows:
+            wrong = ("the rows", len(lines), out[-80:])
+        for r in range(t.num_rows if wrong is None else 0):
+            got = lines[r].split(b",")
+            for i, f in enumerate(t.schema):
+                # (as_py only of a bare column: PyArrow refuses some times in nanoseconds)
+                if not t.column(i)[r].is_valid:
+                    want = b"null"
+                elif bare_kind(f):
+                    want = b"=%d" % integer(t.column(i)[r].as_py(), f.type)
+                else:
+                    want = whole[r][i].hex().encode()
+                if got[i] != want and wrong is None:
+                    wrong = (f.name, r, got[i][:60], want[:60])
+        held("%s, version %s, %s: a bare column is its integers, any other its text" % (codec, version, "dictionaries" if dictionary else "plain"),
+             wrong is None, wrong)
+
+
 def generated(prog, d):
     rng = random.Random(1)
     path = os.path.join(d, "t.parquet")
@@ -649,6 +694,7 @@ def main():
             generated(prog, d)
             threaded(prog, d)
             ranges(prog, d)
+            bared(prog, d)
             refused(prog, d)
             exact(prog, d)
             damaged(prog, d, int(os.environ.get("TRIES", "300")))

@@ -84,6 +84,11 @@ fn c_words() -> [] int {
     return 11;
 }
 
+// 1 if the caller asked for the column's values bare (`set_bare`): a cell is the integer, no text
+fn c_bare() -> [] int {
+    return 12;
+}
+
 // the column's line of the schema, from its physical type: `meta.width()` - 2 ints
 fn c_type() -> [] int {
     return 16;
@@ -116,6 +121,41 @@ pub fn empty[&h, &m](heap: &!h Heap, m: &m meta.Meta, column: int) -> [heap] Col
         }
     }
     return Column { page: buffer.empty(heap, 4096), words: buffer.empty(heap, 256), ends: vec.empty(heap, 64, 0), st: held };
+}
+
+// Whether column c's values can be given bare, as the integer each stands for: a signed integer, an unsigned one of fewer
+// than 64 bits, and a decimal stored as an INT32 or an INT64 (the integer is then the unscaled value).
+pub fn bare_kind[&m](m: &m meta.Meta, c: int) -> [] bool {
+    let physical = meta.of(m, c, 2);
+    let kind = meta.of(m, c, 6);
+    if meta.of(m, c, 5) != 0 || physical != 1 && physical != 2 {
+        return false;
+    }
+    if kind == meta.unsigned() {
+        return meta.of(m, c, 7) < 64;
+    }
+    return kind == meta.signed() || kind == meta.decimal();
+}
+
+// Ask for the column's values bare: each cell that is not null is the integer, in `values`, and makes no text. Only for a
+// column that `bare_kind` takes, before its first page.
+pub fn set_bare[&c](c: &!c Column) -> [] int {
+    contents(c.st)[c_bare()] = 1;
+    return 0;
+}
+
+// The integer of the plain value at src[from..]: `t` is the column's line of the schema (a `bare_kind` column).
+fn value_of[&s, &t](src: &s [byte], from: int, t: &t [int]) -> [] int {
+    var v = 0;
+    if t[0] == 1 {
+        v = le32_signed(src, from);
+    } else {
+        v = load_le64(src, from);
+    }
+    if t[4] == meta.unsigned() && t[5] < 64 {
+        v = v & (1 << t[5]) - 1;
+    }
+    return v;
 }
 
 pub fn drop[&h](heap: &!h Heap, c: Column) -> [heap] int {
@@ -425,6 +465,8 @@ fn dictionary[&h](heap: &!h Heap, c: Column, n: int, most: int) -> [heap] (Colum
                 let t = contents(s)[c_type()..c_type() + 7];
                 let each = fixed(t[0], t[1]);
                 let as_is = t[4] == meta.bytes();
+                // a bare column's dictionary is its integers, 8 bytes each, little-endian
+                let bare = contents(s)[c_bare()] == 1;
                 var at = 0;
                 var made = 0;
                 var i = 0;
@@ -435,6 +477,14 @@ fn dictionary[&h](heap: &!h Heap, c: Column, n: int, most: int) -> [heap] (Colum
                     let (from, to) = plain(src, at, len(src), each, t[0]);
                     if from < 0 {
                         why = fault.data();
+                    } else if bare {
+                        let v = value_of(src, from, t);
+                        var b = 0;
+                        while b < 8 {
+                            w = buffer.push(heap, w, byte_of(v >> 8 * b & 255));
+                            b = b + 1;
+                        }
+                        made = made + 8;
                     } else if as_is {
                         w = buffer.append(heap, w, src[from..to]);
                         made = made + to - from;
@@ -727,7 +777,7 @@ pub fn turn[&h, &f](heap: &!h Heap, file: &!f File, given: Column, room: buffer.
 // The next `n` rows of the column, no more than its page has values, as text after what `out` has. Row i's cell is put at
 // cells[first + i * step]: where it begins in `out`, where it ends, and 1 if it is null. It stops with `full()` once `out` has
 // more than `most` bytes.
-pub fn fill[&h, &l](heap: &!h Heap, given: Column, into: buffer.Buffer, cells: &!l [int], first: int, step: int, n: int, most: int) -> [heap] (Column, buffer.Buffer, int) {
+pub fn fill[&h, &l, &v](heap: &!h Heap, given: Column, into: buffer.Buffer, cells: &!l [int], values: &!v [int], first: int, step: int, n: int, most: int) -> [heap] (Column, buffer.Buffer, int) {
     var out = into;
     var why = 0;
     let Column { page, words, ends, st } = given;
@@ -738,7 +788,7 @@ pub fn fill[&h, &l](heap: &!h Heap, given: Column, into: buffer.Buffer, cells: &
             borrow words as &ww in {
                 borrow ends as &ee in {
                     borrow mut held as &!hh in {
-                        let (b, w) = cells_of(heap, buffer.bytes(pp), buffer.bytes(ww), ee, contents(hh), out, one, cells, first, step, n, most, true);
+                        let (b, w) = cells_of(heap, buffer.bytes(pp), buffer.bytes(ww), ee, contents(hh), out, one, cells, values, first, step, n, most, true);
                         out = b;
                         why = w;
                     }
@@ -758,11 +808,12 @@ pub fn pass[&h](heap: &!h Heap, given: Column, n: int) -> [heap] (Column, int) {
     region r {
         let one = alloc_slice[r](text.room(), byte_of(0));
         let cells = alloc_slice[r](3, 0);
+        let values = alloc_slice[r](1, 0);
         borrow page as &pp in {
             borrow words as &ww in {
                 borrow ends as &ee in {
                     borrow mut held as &!hh in {
-                        let (b, w) = cells_of(heap, buffer.bytes(pp), buffer.bytes(ww), ee, contents(hh), buffer.empty(heap, 1), one, cells, 0, 0, n, 0, false);
+                        let (b, w) = cells_of(heap, buffer.bytes(pp), buffer.bytes(ww), ee, contents(hh), buffer.empty(heap, 1), one, cells, values, 0, 0, n, 0, false);
                         buffer.drop(heap, b);
                         why = w;
                     }
@@ -778,7 +829,9 @@ pub fn full() -> [] int {
     return 0 - 1;
 }
 
-fn cells_of[&h, &p, &w, &e, &s, &o, &l](heap: &!h Heap, src: &p [byte], words: &w [byte], ends: &e vec.Vec[int], st: &!s [int], into: buffer.Buffer, one: &!o [byte], cells: &!l [int], first: int, step: int, n: int, most: int, keep: bool) -> [heap] (buffer.Buffer, int) {
+// A cell is put at cells[cell..cell + 3]: where its text begins and ends, and 0, or 1 if it is null, or 2 if it is a bare value,
+// whose text is empty and whose integer is values[cell / 3].
+fn cells_of[&h, &p, &w, &e, &s, &o, &l, &v](heap: &!h Heap, src: &p [byte], words: &w [byte], ends: &e vec.Vec[int], st: &!s [int], into: buffer.Buffer, one: &!o [byte], cells: &!l [int], values: &!v [int], first: int, step: int, n: int, most: int, keep: bool) -> [heap] (buffer.Buffer, int) {
     var out = into;
     var why = 0;
     let present = st[c_type() + 2];
@@ -789,6 +842,7 @@ fn cells_of[&h, &p, &w, &e, &s, &o, &l](heap: &!h Heap, src: &p [byte], words: &
     let known = vec.size(ends);
     let end = st[c_to()];
     let as_is = kind == meta.bytes();
+    let bare = st[c_bare()] == 1;
     var from = st[c_from()];
     var made = 0;
     borrow out as &o in {
@@ -814,6 +868,9 @@ fn cells_of[&h, &p, &w, &e, &s, &o, &l](heap: &!h Heap, src: &p [byte], words: &
             let k = runs.next(src, st[c_runs()..c_runs() + 8]);
             if k < 0 || k >= known {
                 why = fault.data();
+            } else if keep && bare {
+                values[cell / 3] = load_le64(words, 8 * k);
+                cells[cell + 2] = 2;
             } else if keep {
                 var a = 0;
                 if k > 0 {
@@ -853,6 +910,9 @@ fn cells_of[&h, &p, &w, &e, &s, &o, &l](heap: &!h Heap, src: &p [byte], words: &
             } else {
                 from = z;
                 if !keep {
+                } else if bare {
+                    values[cell / 3] = value_of(src, a, st[c_type()..c_type() + 7]);
+                    cells[cell + 2] = 2;
                 } else if as_is {
                     out = buffer.append(heap, out, src[a..z]);
                     made = made + z - a;
