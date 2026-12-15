@@ -5,7 +5,7 @@ edition 9;
 // `null`, any other cell as its text in hex, and for a column asked for its indexes `#` and the index; then `status 0` or the
 // fault's tag.
 //
-//     bare <file>
+//     bare <file> [FROM TO]     (FROM TO: the rows of row groups FROM to TO - 1 alone, `reader.open_bare_groups`)
 
 import parquet.fault;
 import parquet.meta;
@@ -49,7 +49,17 @@ fn put_int[&h](heap: &!h Heap, out: buffer.Buffer, v: int) -> [heap] buffer.Buff
     return o;
 }
 
-fn rows[&h, &i, &f](heap: &!h Heap, io: &!i Io, file: &!f File) -> [heap, io_write, file_read] int {
+fn number[&t](text: &t [byte]) -> [] int {
+    var n = 0;
+    var i = 0;
+    while i < len(text) {
+        n = n * 10 + int_of(text[i]) - '0';
+        i = i + 1;
+    }
+    return n;
+}
+
+fn rows[&h, &i, &f](heap: &!h Heap, io: &!i Io, file: &!f File, from: int, to: int) -> [heap, io_write, file_read] int {
     let (held, read) = reader.footer(heap, file);
     var why = read;
     borrow held as &m in {
@@ -75,6 +85,10 @@ fn rows[&h, &i, &f](heap: &!h Heap, io: &!i Io, file: &!f File) -> [heap, io_wri
             borrow which as &w in {
                 borrow all as &a in {
                     var r = reader.open_bare(heap, m, contents(w), contents(a));
+                    if from >= 0 {
+                        reader.drop(heap, r);
+                        r = reader.open_bare_groups(heap, m, contents(w), contents(a), from, to);
+                    }
                     var going = true;
                     while going {
                         let (with, n, f) = reader.next(heap, file, m, r);
@@ -165,7 +179,11 @@ fn main(world: World) -> [] int {
                         Opened::Ok(opened) => {
                             var file = opened;
                             borrow mut file as &!ff in {
-                                rows(hh, i, ff);
+                                if arg_count(g) >= 4 {
+                                    rows(hh, i, ff, number(arg(g, 2)), number(arg(g, 3)));
+                                } else {
+                                    rows(hh, i, ff, 0 - 1, 0);
+                                }
                             }
                             file_close(file);
                         }

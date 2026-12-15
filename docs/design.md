@@ -147,6 +147,8 @@ lent, 16 MB, and says how much it wrote.
   place in `values` is the index of its word in the dictionary of its row group, or -1 for a null and for a page written
   plain (a writer may stop using a dictionary that grew too large). A batch is in one row group, so a program can count
   by index within a batch and look the text up once an index.
+- **Some row groups alone** (`reader.open_bare_groups`) is `open_bare` with its first and last row group moved: each
+  thread of a program can read row groups of its own with a `File` of its own, and a group past the file's last has no rows.
 - **The threads run in waves**, and the slots are written as each thread is joined: the deepest call of the recursion
   that starts them is the first range. A wave waits for its slowest thread; there is no queue between threads in the
   language, so nothing steals work.
