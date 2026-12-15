@@ -69,13 +69,16 @@ for codec in gzip snappy none; do
     "$to" --codec $codec "$d/in.csv" > "$d/t.parquet" 2> "$d/said" && "$from" "$d/t.parquet" | cmp -s - "$d/in.csv" && [ ! -s "$d/said" ]
     held "--codec $codec" $?
 done
-for args in "" "--codec zip $d/in.csv" "--what x $d/in.csv" "$d/in.csv $d/in.csv" "--codec none" "--codec none --codec none $d/in.csv"; do
+for args in "" "--codec zip $d/in.csv" "--what x $d/in.csv" "$d/in.csv $d/in.csv" "--codec none" "--codec none --codec none $d/in.csv" \
+    "--threads 0 $d/in.csv" "--threads 65 $d/in.csv" "--threads x $d/in.csv" "--threads 2 --threads 2 $d/in.csv" "--threads 2"; do
     "$to" $args > "$d/out" 2> "$d/said"
     [ $? = 2 ] && [ ! -s "$d/out" ] && grep -q '^csv2pq \[--types' "$d/said"
     # the status before the name is made, which is a command of its own
     got=$?
     held "called with '$(echo "$args" | sed "s#$d/##g")': how it is called" $got
 done
+"$to" --threads 64 --codec none "$d/in.csv" > "$d/t64.parquet" && "$to" --codec none "$d/in.csv" | cmp -s - "$d/t64.parquet"
+held "64 threads write what one does" $?
 "$to" "$d/none.csv" > "$d/out" 2> "$d/said"
 [ $? = 3 ] && grep -q '^parquet.read-failed: ' "$d/said"
 held "a file that is not there" $?

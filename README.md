@@ -42,7 +42,7 @@ sixteen; from PyArrow's file, whose row groups are a million rows, 3.9 s and 0.8
 | nulls | in any column, unless its type ends in `!`: `id=int64!` |
 | compression | gzip, Snappy with `--codec snappy`, or none with `--codec none` |
 | encodings | a dictionary for a column whose values repeat, where that is smaller, and plain values for the others |
-| form | version 1 pages of at most 1 MB of values, each with its checksum, in row groups of about 64 MB |
+| form | version 1 pages of at most 1 MB of values, each with its checksum, in a row group for each 16 MB of CSV |
 
 PyArrow, DuckDB and Spark read it with those types. A column `--types` does not name is text. In the CSV an empty cell is a
 null and `""` an empty text, which is how `pq2csv` writes them.
@@ -54,8 +54,10 @@ no footer, so nothing takes it for a Parquet file.
 Spark 3 asks what calendar a file it did not write used for dates before 1582 and instants before 1900: read those with
 `spark.sql.parquet.datetimeRebaseModeInRead=CORRECTED`.
 
-On the same machine, 260 MB of CSV, 5 million rows of seven columns, becomes 58 MB of Parquet with gzip in 4.5 s, 82 MB with
-Snappy in 2.5 s, or 127 MB with no compression in 2.4 s, in about 180 MB of memory.
+`csv2pq --threads N` makes the row groups in N threads, up to 64, and writes the same file as one thread. On the same
+machine, 260 MB of CSV, 5 million rows of seven columns, becomes 86 MB of Parquet with Snappy in 2.5 s with one thread and
+0.30 s with sixteen, or 60 MB with gzip in 4.7 s and 0.53 s. DuckDB 1.5.6 writes 104 MB in 1.4 s and 0.22 s, or 63 MB in
+7.9 s and 0.81 s. One thread takes about 125 MB of memory, and sixteen 1.7 GB, where DuckDB takes 1.0 GB.
 
 ## As a library
 

@@ -10,6 +10,10 @@ module parquet.writer;
 //     bytes(w), taken(w)                    what is to be written by now, and that it was
 //     finish(heap, w)                       the last rows and the footer; what `bytes` gives then is the file's end
 //
+// To make row groups elsewhere, in a thread: `part(heap, w)` is a writer of w's columns whose bytes are only row groups;
+// `close(heap, p)` makes a group of its last rows, and `adopt(heap, w, rows_of(p), chunks_of(p), bytes(p))` puts its groups
+// in w, after w's own.
+//
 // `column`, `put`, `null` and `finish` answer 0 or a fault. A cell that was refused was not added, so the next one takes its
 // place; the file is not a Parquet file until `finish` answered 0 and its bytes were written.
 //
@@ -100,6 +104,90 @@ pub fn open[&h](heap: &!h Heap, codec: int) -> [heap] Writer {
         known = 0;
     }
     return Writer { names: buffer.empty(heap, 256), columns: vec.empty(heap, 64, 0), cells: buffer.empty(heap, 65536), ends: vec.empty(heap, 1024, 0), groups: vec.empty(heap, 8, 0), chunks: vec.empty(heap, 64, 0), out: out, before: 0, next: 0, codec: known, finished: false };
+}
+
+// A writer of the same columns and codec, whose bytes are row groups and nothing before them: what `close` makes of it is for
+// `adopt`.
+pub fn part[&h, &w](heap: &!h Heap, w: &w Writer) -> [heap] Writer {
+    return like(heap, w.codec, buffer.bytes(w.names), contents(w.columns.held)[0..vec.size(w.columns)]);
+}
+
+// `part` of a writer whose codec, names and columns (`names_of`, `columns_of`) are given.
+pub fn like[&h, &n, &c](heap: &!h Heap, codec: int, names: &n [byte], columns: &c [int]) -> [heap] Writer {
+    var ints = vec.empty(heap, len(columns) + 1, 0);
+    var i = 0;
+    while i < len(columns) {
+        ints = vec.push(heap, ints, columns[i]);
+        i = i + 1;
+    }
+    return Writer { names: buffer.append(heap, buffer.empty(heap, len(names) + 1), names), columns: ints, cells: buffer.empty(heap, 65536), ends: vec.empty(heap, 1024, 0), groups: vec.empty(heap, 8, 0), chunks: vec.empty(heap, 64, 0), out: buffer.empty(heap, 65536), before: 0, next: 0, codec: codec, finished: false };
+}
+
+pub fn codec[&w](w: &w Writer) -> [] int {
+    return w.codec;
+}
+
+pub fn names_of[&w](w: &w Writer) -> [] &w [byte] {
+    return buffer.bytes(w.names);
+}
+
+pub fn columns_of[&w](w: &w Writer) -> [] &w [int] {
+    return contents(w.columns.held)[0..vec.size(w.columns)];
+}
+
+// The rows held, as a row group, if there are any: a row that is not whole is a fault.
+pub fn close[&h](heap: &!h Heap, given: Writer) -> [heap] (Writer, int) {
+    var short = false;
+    borrow given as &g in {
+        short = g.next != 0;
+    }
+    if short {
+        return (given, fault.short_row());
+    }
+    return (group(heap, given), 0);
+}
+
+// Each row group's rows, and `chunk_size()` ints a column of each: where it begins among the bytes, its bytes before and
+// after they were compressed, and where its data pages begin after its first byte.
+pub fn rows_of[&w](w: &w Writer) -> [] &w [int] {
+    return contents(w.groups.held)[0..vec.size(w.groups)];
+}
+
+pub fn chunks_of[&w](w: &w Writer) -> [] &w [int] {
+    return contents(w.chunks.held)[0..vec.size(w.chunks)];
+}
+
+// The ints of a group in `chunks_of`, for a writer of `width` columns.
+pub fn chunk_ints(width: int) -> [] int {
+    return width * chunk_size();
+}
+
+// Row groups another writer of the same columns made, after the rows held here, which become a row group first: their rows,
+// their chunks' ints, whose places are among `data`, and their bytes.
+pub fn adopt[&h, &r, &c, &d](heap: &!h Heap, given: Writer, rows: &r [int], given_chunks: &c [int], data: &d [byte]) -> [heap] Writer {
+    let Writer { names, columns, cells, ends, groups, chunks, out, before, next, codec, finished } = group(heap, given);
+    var base = before;
+    borrow out as &o in {
+        base = before + buffer.size(o);
+    }
+    let made = buffer.append(heap, out, data);
+    var sizes = groups;
+    var i = 0;
+    while i < len(rows) {
+        sizes = vec.push(heap, sizes, rows[i]);
+        i = i + 1;
+    }
+    var all = chunks;
+    i = 0;
+    while i < len(given_chunks) {
+        if i % chunk_size() == 0 {
+            all = vec.push(heap, all, base + given_chunks[i]);
+        } else {
+            all = vec.push(heap, all, given_chunks[i]);
+        }
+        i = i + 1;
+    }
+    return Writer { names: names, columns: columns, cells: cells, ends: ends, groups: sizes, chunks: all, out: made, before: before, next: next, codec: codec, finished: finished };
 }
 
 pub fn drop[&h](heap: &!h Heap, w: Writer) -> [heap] int {

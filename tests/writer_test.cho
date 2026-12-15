@@ -424,3 +424,49 @@ fn test_a_page_ends_before_it_is_too_long[&h](heap: &!h Heap) -> [heap] int {
     writer.drop(heap, w);
     return 0;
 }
+
+// A part's row groups adopted by a writer whose bytes were not yet taken: the rows it held become a group first, and the
+// part's chunks are placed where their bytes land.
+fn test_a_part_adopted[&h](heap: &!h Heap) -> [heap] int {
+    var w = writer.open(heap, writer.codec_of("none"));
+    w = column(heap, w, "n", "int64", false, 0);
+    w = given(heap, w, "1", 0);
+    var p = writer.open(heap, 0);
+    borrow w as &r in {
+        writer.drop(heap, p);
+        p = writer.part(heap, r);
+    }
+    p = given(heap, p, "2", 0);
+    p = given(heap, p, "3", 0);
+    let (closed, why) = writer.close(heap, p);
+    test.assert_eq(why, 0);
+    p = closed;
+    borrow p as &pr in {
+        test.assert_eq(writer.chunks_of(pr)[0], 0);
+        w = writer.adopt(heap, w, writer.rows_of(pr), writer.chunks_of(pr), writer.bytes(pr));
+        borrow w as &r in {
+            let rows = writer.rows_of(r);
+            test.assert_eq(len(rows), 2);
+            test.assert_eq(rows[0], 1);
+            test.assert_eq(rows[1], 2);
+            let chunks = writer.chunks_of(r);
+            test.assert_eq(chunks[0], 4);
+            test.assert_eq(chunks[writer.chunk_ints(1)], len(writer.bytes(r)) - len(writer.bytes(pr)));
+            test.assert(bytes.equal(writer.bytes(r)[chunks[writer.chunk_ints(1)]..len(writer.bytes(r))], writer.bytes(pr)));
+        }
+    }
+    writer.drop(heap, p);
+    // a part's row that is not whole
+    var q = writer.open(heap, 0);
+    borrow w as &r in {
+        writer.drop(heap, q);
+        q = writer.part(heap, r);
+    }
+    writer.drop(heap, w);
+    q = column(heap, q, "m", "int64", false, 0);
+    q = given(heap, q, "1", 0);
+    let (left, short) = writer.close(heap, q);
+    test.assert_eq(short, fault.short_row());
+    writer.drop(heap, left);
+    return 0;
+}

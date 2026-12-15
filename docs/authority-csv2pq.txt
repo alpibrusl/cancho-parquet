@@ -1,5 +1,6 @@
 performs
     args
+    conc
     err_write
     file_read
     fs_read("")
@@ -10,7 +11,7 @@ never touches
     signals
     other programs
     foreign code
-provably pure (114 of 189)
+provably pure (127 of 214)
     abs
     addable
     alike
@@ -24,12 +25,16 @@ provably pure (114 of 189)
     bytes
     bytes
     cell
+    chunk_ints
     chunk_size
+    chunks_of
     codec_of
     column
+    columns_of
     compare
     count
     count
+    count_of
     crc32_finish
     crc32_of
     crc32_start
@@ -53,6 +58,7 @@ provably pure (114 of 189)
     get$int
     hash
     hash3
+    head_ints
     in_range
     integer
     is_digit
@@ -73,18 +79,24 @@ provably pure (114 of 189)
     most
     most_cell
     most_group
+    most_groups
     most_page
     most_tries
     name
+    names_of
     number
+    number_at
     order_of
+    par_size
     past_digits
     physical
     picks
     place
     plain
     pow2
+    range_bytes
     reversed
+    rows_of
     same
     second_range
     short_row
@@ -92,6 +104,7 @@ provably pure (114 of 189)
     signed
     size
     size$int
+    slot_bytes
     slow_decimal
     spec
     stamp
@@ -103,6 +116,7 @@ provably pure (114 of 189)
     text
     to_float
     too_large
+    took_size
     type_for
     type_of
     w_blcount
