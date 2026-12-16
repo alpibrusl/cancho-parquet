@@ -16,6 +16,7 @@ import std.buffer;
 import std.crc;
 import std.flate;
 import std.vec;
+import std.zstd;
 
 pub res struct Column {
     page: buffer.Buffer,
@@ -382,6 +383,17 @@ fn unpacked[&h, &s](heap: &!h Heap, codec: int, src: &s [byte], out: buffer.Buff
         }
     } else if codec == 2 {
         let flate.Gunzipped { data, status, name_at, name_len } = flate.gunzip(heap, src, wanted);
+        borrow data as &d in {
+            if status != 0 || buffer.size(d) != wanted {
+                why = fault.data();
+            } else {
+                b = buffer.append(heap, b, buffer.bytes(d));
+            }
+        }
+        buffer.drop(heap, data);
+    } else if codec == 6 {
+        // Zstandard (`std.zstd`): one frame a page, at most the page's size
+        let (data, status) = zstd.decompress(heap, src, wanted);
         borrow data as &d in {
             if status != 0 || buffer.size(d) != wanted {
                 why = fault.data();

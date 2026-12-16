@@ -2,7 +2,7 @@ edition 9;
 
 // csv2pq -- a CSV as a Parquet file on standard output.
 //
-//     csv2pq [--types <name=type,...>] [--codec gzip|snappy|none] [--threads N] <file.csv> > <file.parquet>
+//     csv2pq [--types <name=type,...>] [--codec gzip|zstd|snappy|none] [--threads N] <file.csv> > <file.parquet>
 //
 // The first line names the columns. One that `--types` does not name is text; a type is one of `parquet.values`', and one
 // with `!` after it, `id=int64!`, has no nulls. An empty cell is a null and "" is an empty text, as `pq2csv` writes them.
@@ -21,7 +21,7 @@ import std.buffer;
 import std.bytes;
 
 fn usage[&i](io: &!i Io) -> [err_write] int {
-    write_err(io, "csv2pq [--types <name=type,...>] [--codec gzip|snappy|none] [--threads N] <file.csv>, N 1 to 64, with the types boolean, int32, int64, double, decimal(p,s), text, bytes, date, timestamp, datetime, and a ! after one for no nulls\n");
+    write_err(io, "csv2pq [--types <name=type,...>] [--codec gzip|zstd|snappy|none] [--threads N] <file.csv>, N 1 to 64, with the types boolean, int32, int64, double, decimal(p,s), text, bytes, date, timestamp, datetime, and a ! after one for no nulls\n");
     return 2;
 }
 

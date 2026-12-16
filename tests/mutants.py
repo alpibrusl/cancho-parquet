@@ -68,7 +68,9 @@ MUTANTS = [
     ("meta", "            e[5] = 0;\n            e[7] = 1;", "            e[5] = 0;"),
     ("meta", "dictionary > 0 && dictionary < first", "dictionary > first"),
     ("meta", "if n > file - 12 {", "if n > file + 12 {"),
-    ("reader", "codec < 0 || codec > 2", "codec < 0 || codec > 9"),
+    ("reader", "codec < 0 || codec > 2 && codec != 6", "codec < 0 || codec > 9"),
+    ("reader", "codec < 0 || codec > 2 && codec != 6", "codec < 0 || codec > 2"),
+    ("column", "            if status != 0 || buffer.size(d) != wanted {\n                why = fault.data();\n            } else {\n                b = buffer.append(heap, b, buffer.bytes(d));\n            }\n        }\n        buffer.drop(heap, data);\n    } else {", "            if buffer.size(d) != wanted {\n                why = fault.data();\n            } else {\n                b = buffer.append(heap, b, buffer.bytes(d));\n            }\n        }\n        buffer.drop(heap, data);\n    } else {"),
     ("reader", "return fault.repeated();", "return 0;"),
     # a range that begins inside a row group, and the threads (tools/pq2csv.cho). Not here, because they change no row: a
     # range as long as its row group's rest, and the rows to pass over kept after they were passed (a range is in one group), and

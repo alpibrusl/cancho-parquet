@@ -20,7 +20,7 @@ Each imports only the ones above it, and all but `column` and `reader` are pure:
 | `parquet.writer` | rows as a file's bytes (section 5) |
 
 `column` and `reader` borrow a file that is open and read it where the footer says (`file_read`); they cannot open one.
-gzip is `std.flate`, CRC-32 is `std.crc`.
+gzip is `std.flate`, Zstandard `std.zstd` (cancho 0.1.3), CRC-32 is `std.crc`.
 
 ## 2. Decisions
 
@@ -69,7 +69,7 @@ A refusal about a column stops only a read that asks for that column.
 ## 5. The writer
 
 - **It writes forms that every reader has.** A reader must take what any writer does; a writer chooses. Version 1 pages, plain
-  values or a dictionary, run-length levels, and Snappy, gzip or nothing. It writes no statistics: they would make a query
+  values or a dictionary, run-length levels, and Snappy, gzip, Zstandard or nothing. It writes no statistics: they would make a query
   faster and change no value.
 - **A column has a dictionary in a row group where that is smaller**, and the choice is made with the whole group at hand: its
   distinct values, at most 1 MB of them, and the bits of each cell's place among them, against its plain values. So a chunk

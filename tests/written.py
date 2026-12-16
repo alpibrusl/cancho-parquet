@@ -282,7 +282,7 @@ def main():
     rng = random.Random(3)
     with tempfile.TemporaryDirectory() as d:
         bounded(to, d)
-        for codec in ("gzip", "none", "snappy"):
+        for codec in ("gzip", "none", "snappy", "zstd"):
             wrong = None
             for rows, nulls in ((0, 0.5), (1, 0.0), (1, 1.0), (7, 0.5), (8, 0.5), (9, 0.5), (3000, 0.0), (3000, 0.2), (3001, 0.9), (500, 1.0)):
                 t = made(rng, rows, nulls)

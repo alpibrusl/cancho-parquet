@@ -98,6 +98,9 @@ src/writer.cho	b = emit.i64(heap, b, 7, 9, start + first);	b = emit.i64(heap, b,
 src/writer.cho	b = emit.i64(heap, b, 9, 11, start);	b = emit.i64(heap, b, 9, 11, start + first);
 src/writer.cho	b = emit.zigzag(heap, emit.list(heap, b, 1, 2, 3, 5), 8);	b = emit.zigzag(heap, emit.list(heap, b, 1, 2, 3, 5), 2);
 src/writer.cho	w.codec, vec.get(w.groups, g)	0, vec.get(w.groups, g)
+src/writer.cho	    if codec < 0 || codec > 2 && codec != 6 {	    if codec < 0 || codec > 2 {
+src/writer.cho	        return 6;	        return 0 - 1;
+src/writer.cho	        small = zstd.compress(heap, raw);	        small = flate.gzip(heap, raw);
 src/dictionary.cho	while 1 << bits < n {	while 1 << bits <= n {
 src/dictionary.cho	var bits = 1;	var bits = 0;
 src/dictionary.cho	if to - from == 8 {	if to - from >= 8 {

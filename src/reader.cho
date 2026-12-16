@@ -138,7 +138,7 @@ pub fn readable[&m](m: &m meta.Meta, c: int) -> [] int {
     var g = 0;
     while g < meta.group_count(m) {
         let codec = meta.chunk(m, g, c, 0);
-        if codec < 0 || codec > 2 {
+        if codec < 0 || codec > 2 && codec != 6 {
             return fault.codec();
         }
         g = g + 1;
