@@ -67,7 +67,9 @@ library opens nothing; `reader.open_at` gives the rows of a range of one row gro
 headers. `reader.open_bare` gives the integer columns a program names as their integers, with no text: a signed integer, an
 unsigned one of fewer than 64 bits, and a decimal stored as an integer (its unscaled value); and a column of text with, beside
 each cell's text, the index of its word in its row group's dictionary; `reader.open_bare_groups` gives the same of some row
-groups alone, for a program that reads row groups on threads of its own. `meta.chunk` gives what a writer wrote of each column
+groups alone, for a program that reads row groups on threads of its own. `column.ints` gives one column of a row group on its
+own as integers or dictionary indexes, and `column.ints_at` only the rows at the places it is given, for a program that reads a
+condition's column first and the others at the rows the condition kept. `meta.chunk` gives what a writer wrote of each column
 of each row group: its least and its most integer, its nulls, and whether every page is of its dictionary, and `reader.longest`
 the longest value of text it can hold; a program can pass over a row group with them. `docs/design.md` says how it is made,
 what it refuses and the most memory it takes.

@@ -1103,3 +1103,207 @@ fn cells_of[&h, &p, &w, &e, &s, &o, &l, &v](heap: &!h Heap, src: &p [byte], word
     st[c_values()] = st[c_values()] - n;
     return (out, why);
 }
+
+// A column read on its own, as integers, for a program that reads some columns before others (one that keeps the rows a
+// condition holds of, and reads its other columns at those rows alone). Each call reads rows of the page the column is at, `n` of
+// them at most `values` (put at a page with `start` and `turn`, as for `fill`).
+//
+//     ints(heap, c, out, at, n, as_index)   the next n rows into out[at..at + n]
+//     ints_at(c, out, sel, j, to, base, n)  the next n rows passed over, those at sel[j..to] - base put at out[sel[k]]
+//     word(c, k), word_int(c, k)            what index k of the row group's dictionary stands for, as text or as an integer
+//
+// A value is a bare column's integer (`set_bare`), or with `as_index`, and for a text column (`set_indexed`) always, the index of
+// its word in the row group's dictionary; a null is `null_mark()`. Where a page cannot be given so (a text column's page written
+// plain, an index asked of a page with no dictionary, `ints_at` of a page with a null), the call answers `whole()` and reads
+// nothing: the caller reads the row group with `fill` instead.
+
+// The value of a null.
+pub fn null_mark() -> [] int {
+    return 0 - 9223372036854775807 - 1;
+}
+
+// Not a fault of the file: the page is to be read with `fill`.
+pub fn whole() -> [] int {
+    return 0 - 2;
+}
+
+// Whether the page it is at is written with its dictionary.
+pub fn indexed_page[&c](c: &c Column) -> [] bool {
+    return contents(c.st)[c_encoding()] == 8;
+}
+
+// How many words the dictionary of its row group has.
+pub fn words_known[&c](c: &c Column) -> [] int {
+    return vec.size(c.ends);
+}
+
+// Word k of a text column's dictionary, 0 <= k < `words_known`.
+pub fn word[&c](c: &c Column, k: int) -> [] &c [byte] {
+    var a = 0;
+    if k > 0 {
+        a = vec.get(c.ends, k - 1);
+    }
+    return buffer.bytes(c.words)[a..vec.get(c.ends, k)];
+}
+
+// The integer word k of a bare column's dictionary stands for, 0 <= k < `words_known`.
+pub fn word_int[&c](c: &c Column, k: int) -> [] int {
+    return load_le64(buffer.bytes(c.words), 8 * k);
+}
+
+// The next `n` rows of the column, no more than its page has, into out[at..at + n]: (the column, 0, `whole()` or a fault).
+pub fn ints[&h, &o](heap: &!h Heap, given: Column, out: &!o [int], at: int, n: int, as_index: bool) -> [heap] (Column, int) {
+    var why = 0;
+    let Column { page, words, ends, st } = given;
+    var held = st;
+    borrow page as &pp in {
+        borrow words as &ww in {
+            borrow ends as &ee in {
+                borrow mut held as &!hh in {
+                    let s = contents(hh);
+                    let src = buffer.bytes(pp);
+                    let wd = buffer.bytes(ww);
+                    let present = s[c_type() + 2];
+                    let encoding = s[c_encoding()];
+                    let bare = s[c_bare()] == 1;
+                    let known = vec.size(ee);
+                    if encoding != 8 && (as_index || !bare) {
+                        why = whole();
+                    } else if encoding != 8 && encoding != 0 {
+                        why = whole();
+                    }
+                    var levels = box_slice(heap, n + 1, 0);
+                    // a page with no nulls is one run of levels, passed over (`runs.skip_same`); else they are read
+                    var all_here = present == 0;
+                    var present_rows = n;
+                    borrow mut levels as &!lw in {
+                        let lv = contents(lw);
+                        if why == 0 && present > 0 {
+                            all_here = runs.skip_same(src, s[c_levels()..c_levels() + 8], present, n);
+                        }
+                        if why == 0 && !all_here {
+                            if runs.take(src, s[c_levels()..c_levels() + 8], lv, 0, n) != n {
+                                why = fault.data();
+                            }
+                            present_rows = 0;
+                            var j = 0;
+                            while j < n {
+                                if lv[j] == present {
+                                    present_rows = present_rows + 1;
+                                } else if lv[j] < 0 || lv[j] > present {
+                                    why = fault.data();
+                                }
+                                j = j + 1;
+                            }
+                        }
+                        if why == 0 && encoding == 8 {
+                            // the indexes straight into out, then moved to their rows from the last back, a null's place left for it
+                            if runs.take(src, s[c_runs()..c_runs() + 8], out, at, present_rows) != present_rows {
+                                why = fault.data();
+                            }
+                            var j = 0;
+                            var bad = false;
+                            while j < present_rows {
+                                let k = out[at + j];
+                                bad = bad || k < 0 || k >= known;
+                                j = j + 1;
+                            }
+                            if bad {
+                                why = fault.data();
+                            }
+                            if why == 0 && bare && !as_index {
+                                j = 0;
+                                while j < present_rows {
+                                    out[at + j] = load_le64(wd, 8 * out[at + j]);
+                                    j = j + 1;
+                                }
+                            }
+                            if why == 0 && !all_here {
+                                var k = present_rows;
+                                var i = n;
+                                while i > 0 {
+                                    i = i - 1;
+                                    if lv[i] == present {
+                                        k = k - 1;
+                                        out[at + i] = out[at + k];
+                                    } else {
+                                        out[at + i] = null_mark();
+                                    }
+                                }
+                            }
+                        } else if why == 0 {
+                            let physical = s[c_type()];
+                            let each = fixed(physical, s[c_type() + 1]);
+                            var from = s[c_from()];
+                            let end = s[c_to()];
+                            var i = 0;
+                            while why == 0 && i < n {
+                                if !all_here && lv[i] != present {
+                                    out[at + i] = null_mark();
+                                } else {
+                                    let (a, z) = plain(src, from, end, each, physical);
+                                    if a < 0 {
+                                        why = fault.data();
+                                    } else {
+                                        from = z;
+                                        out[at + i] = value_of(src, a, s[c_type()..c_type() + 7]);
+                                    }
+                                }
+                                i = i + 1;
+                            }
+                            s[c_from()] = from;
+                        }
+                    }
+                    unbox_slice(heap, levels);
+                    if why == 0 {
+                        s[c_values()] = s[c_values()] - n;
+                    }
+                }
+            }
+        }
+    }
+    return (Column { page: page, words: words, ends: ends, st: held }, why);
+}
+
+// The next `n` rows of the column (no more than its page has) passed over, and those at the places sel[j..to] less `base` (ascending,
+// each from `base` to `base` + n - 1) put at out[sel[k]] as dictionary indexes (`runs.gather`): (the column, 0, `whole()` or a fault,
+// the k after the last place put). The page must be written with its dictionary and have no null, or nothing is read.
+pub fn ints_at[&o, &l](given: Column, out: &!o [int], sel: &l [int], j: int, to: int, base: int, n: int) -> [] (Column, int, int) {
+    var why = 0;
+    var next = j;
+    let Column { page, words, ends, st } = given;
+    var held = st;
+    borrow page as &pp in {
+        borrow ends as &ee in {
+            borrow mut held as &!hh in {
+                let s = contents(hh);
+                let src = buffer.bytes(pp);
+                let present = s[c_type() + 2];
+                if s[c_encoding()] != 8 {
+                    why = whole();
+                } else if present > 0 && !runs.skip_same(src, s[c_levels()..c_levels() + 8], present, n) {
+                    why = whole();
+                } else {
+                    next = runs.gather(src, s[c_runs()..c_runs() + 8], out, sel, j, to, base, n);
+                    if next < 0 {
+                        why = fault.data();
+                        next = j;
+                    } else {
+                        // an index past the dictionary is damage, as `ints` finds it
+                        let known = vec.size(ee);
+                        var k = j;
+                        while k < next {
+                            let x = out[sel[k]];
+                            if x < 0 || x >= known {
+                                why = fault.data();
+                            }
+                            k = k + 1;
+                        }
+                        s[c_values()] = s[c_values()] - n;
+                    }
+                }
+            }
+        }
+    }
+    return (Column { page: page, words: words, ends: ends, st: held }, why, next);
+}

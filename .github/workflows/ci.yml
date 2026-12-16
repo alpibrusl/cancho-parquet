@@ -36,6 +36,11 @@ jobs:
           cancho test tests/smaller_test.cho src/*.cho --std
           sh tests/csv2pq.sh build/csv2pq build/pq2csv
 
+      - name: A column read on its own gives what reader.open_bare gives
+        run: |
+          cancho build src/*.cho tests/columns.cho --std -o build/columns
+          sh tests/columns.sh build/csv2pq build/columns
+
       - name: Every cell is what PyArrow reads, from files PyArrow and DuckDB wrote, with one thread and several
         run: |
           pip install pyarrow==24.0.0 duckdb==1.5.6

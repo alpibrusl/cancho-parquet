@@ -457,3 +457,193 @@ fn test_the_bits_of_a_pick[&h](heap: &!h Heap) -> [heap] int {
     }
     return 0;
 }
+
+// `gather`, `piece` values at a time, puts at the places it is asked for what `take` gives there, and nothing at the others; a
+// piece `take` gives less of is one `gather` answers -1 for (the encoding of `values` cut and trimmed as in `take_is_next`).
+fn gather_is_take[&h, &v](heap: &!h Heap, values: &v [int], bits: int, cut: int, trim: bool, piece: int, seed: int) -> [heap] int {
+    let b = runs.encode(heap, buffer.empty(heap, 8), values, bits);
+    let took = box_slice(heap, len(values) + 1, 0);
+    let put = box_slice(heap, len(values) + 1, 0 - 5);
+    let sel = box_slice(heap, len(values) + 1, 0);
+    var x = seed;
+    borrow b as &r in {
+        var size = buffer.size(r) - cut;
+        if size < 0 {
+            size = 0;
+        }
+        var src = buffer.bytes(r);
+        if trim {
+            src = buffer.bytes(r)[0..size];
+        }
+        borrow mut took as &!tw in {
+            borrow mut put as &!pw in {
+                borrow mut sel as &!sw in {
+                    let t2 = contents(tw);
+                    let p2 = contents(pw);
+                    let s2 = contents(sw);
+                    // the places asked for: none, a few, or most, by the seed
+                    let often = x >> 3 & 3;
+                    var count = 0;
+                    var i = 0;
+                    while i < len(values) {
+                        x = after(x);
+                        let pick = often == 1 && x >> 9 & 63 == 0 || often == 2 && x >> 9 & 1 == 0 || often == 3;
+                        if pick {
+                            s2[count] = i;
+                            count = count + 1;
+                        }
+                        i = i + 1;
+                    }
+                    region s {
+                        let a = alloc_slice[s](runs.state(), 0);
+                        let z = alloc_slice[s](runs.state(), 0);
+                        test.assert(runs.begin(a, 0, size, bits));
+                        test.assert(runs.begin(z, 0, size, bits));
+                        var done = 0;
+                        var j = 0;
+                        var going = true;
+                        while going && done < len(values) {
+                            var k = piece;
+                            if k > len(values) - done {
+                                k = len(values) - done;
+                            }
+                            let t = runs.take(src, a, t2, done, k);
+                            let g = runs.gather(src, z, p2, s2, j, count, done, k);
+                            if t < k {
+                                test.assert_eq(g, 0 - 1);
+                                going = false;
+                            } else {
+                                test.assert(g >= j);
+                                while j < g {
+                                    test.assert(s2[j] >= done && s2[j] < done + k);
+                                    test.assert_eq(p2[s2[j]], t2[s2[j]]);
+                                    j = j + 1;
+                                }
+                                // every place of the piece was put
+                                test.assert(j == count || s2[j] >= done + k);
+                                done = done + k;
+                            }
+                        }
+                        if cut == 0 {
+                            test.assert_eq(done, len(values));
+                            test.assert_eq(j, count);
+                        }
+                        // the places not asked for are as they were
+                        var asked = 0;
+                        i = 0;
+                        while i < done {
+                            if asked < count && s2[asked] == i {
+                                asked = asked + 1;
+                            } else {
+                                test.assert_eq(p2[i], 0 - 5);
+                            }
+                            i = i + 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    unbox_slice(heap, took);
+    unbox_slice(heap, put);
+    unbox_slice(heap, sel);
+    buffer.drop(heap, b);
+    return 0;
+}
+
+// `skip_same` passes over values only when they are all the one asked for, and after it, passing or not, `take` gives what is
+// left: the values after them, or all of them again.
+fn skip_is_take[&h, &v](heap: &!h Heap, values: &v [int], bits: int, seed: int) -> [heap] int {
+    let b = runs.encode(heap, buffer.empty(heap, 8), values, bits);
+    let out = box_slice(heap, len(values) + 1, 0);
+    var x = seed;
+    borrow b as &r in {
+        let src = buffer.bytes(r);
+        borrow mut out as &!ow in {
+            let o2 = contents(ow);
+            region s {
+                let st = alloc_slice[s](runs.state(), 0);
+                test.assert(runs.begin(st, 0, len(src), bits));
+                var done = 0;
+                while done < len(values) {
+                    x = after(x);
+                    var k = 1 + (x >> 9 & 127);
+                    if k > len(values) - done {
+                        k = len(values) - done;
+                    }
+                    // the value asked for: the first one there, or another
+                    var value = values[done];
+                    if x >> 20 & 3 == 0 {
+                        value = value + 1;
+                    }
+                    if runs.skip_same(src, st, value, k) {
+                        var i = done;
+                        while i < done + k {
+                            test.assert_eq(values[i], value);
+                            i = i + 1;
+                        }
+                    } else {
+                        test.assert_eq(runs.take(src, st, o2, done, k), k);
+                        var i = done;
+                        while i < done + k {
+                            test.assert_eq(o2[i], values[i]);
+                            i = i + 1;
+                        }
+                    }
+                    done = done + k;
+                }
+            }
+        }
+    }
+    unbox_slice(heap, out);
+    buffer.drop(heap, b);
+    return 0;
+}
+
+fn test_gather_and_skip_give_what_take_gives[&h](heap: &!h Heap) -> [heap] int {
+    let values = box_slice(heap, 3000, 0);
+    var x = 4250173962413811471;
+    var round = 0;
+    while round < 1500 {
+        let bits = 1 + round % 32;
+        x = after(x);
+        let n = 1 + (x >> 8 & 0xffff) % 3000;
+        borrow mut values as &!v in {
+            let v2 = contents(v);
+            var i = 0;
+            while i < n {
+                x = after(x);
+                let one = x >> 20 & (1 << bits) - 1;
+                var left = 1;
+                if x >> 8 & 3 == 0 {
+                    left = 1 + (x >> 12 & 255);
+                }
+                while left > 0 && i < n {
+                    v2[i] = one;
+                    i = i + 1;
+                    left = left - 1;
+                }
+            }
+        }
+        x = after(x);
+        var piece = 1;
+        let p = x >> 30 & 7;
+        if p == 1 {
+            piece = 7;
+        } else if p == 2 {
+            piece = 8;
+        } else if p == 3 {
+            piece = 300;
+        } else if p >= 4 {
+            piece = 3000;
+        }
+        borrow values as &v in {
+            gather_is_take(heap, contents(v)[0..n], bits, 0, false, piece, x);
+            gather_is_take(heap, contents(v)[0..n], bits, 1 + (x >> 40 & 3), round % 2 == 0, piece, after(x));
+            skip_is_take(heap, contents(v)[0..n], bits, after(after(x)));
+        }
+        round = round + 1;
+    }
+    unbox_slice(heap, values);
+    return 0;
+}
