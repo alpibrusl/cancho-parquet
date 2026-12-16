@@ -290,7 +290,7 @@ def threaded(prog, d):
     """Ranges inside a row group, which begin in the middle of pages, and ranges whose rows are more than a thread may hold."""
     rng = random.Random(5)
     path = os.path.join(d, "t.parquet")
-    for codec, version, dictionary in (("snappy", "1.0", True), ("none", "2.0", False), ("gzip", "2.0", True)):
+    for codec, version, dictionary in (("snappy", "1.0", True), ("none", "2.0", False), ("gzip", "2.0", True), ("zstd", "1.0", True)):
         pq.write_table(made(rng, 200_000, 0.3), path, compression=codec, data_page_version=version, use_dictionary=dictionary,
                        data_page_size=rng.choice([3000, 70_000]), row_group_size=150_000)
         held("%s, version %s, %s: 200,000 rows in two row groups, by threads" % (codec, version, "dictionaries" if dictionary else "plain"),
@@ -525,7 +525,7 @@ def stated(prog, d):
 def generated(prog, d):
     rng = random.Random(1)
     path = os.path.join(d, "t.parquet")
-    for codec in ("none", "snappy", "gzip"):
+    for codec in ("none", "snappy", "gzip", "zstd"):
         for version in ("1.0", "2.0"):
             for dictionary in (True, False):
                 wrong = None
@@ -557,7 +557,7 @@ def generated(prog, d):
         (i / 8)::float as ratio4, i % 3 = 0 as flag, date '2000-01-01' + (i % 9000)::int as day, timestamp '2001-02-03 04:05:06.789' + to_seconds(i * 977) as at,
         ((i * 12345) % 99999999 / 100)::decimal(10, 2) as price, ((i * 12345) % 99999999)::decimal(30, 5) as wide, md5(i::varchar) as hash, md5(i::varchar)::uuid as tag,
         (i * 1000003)::ubigint as big from range(%d) t(i)"""
-    for codec in ("uncompressed", "snappy", "gzip"):
+    for codec in ("uncompressed", "snappy", "gzip", "zstd"):
         duck("copy (%s) to '%s' (format parquet, codec '%s', row_group_size 20000)" % (query.replace("%d", "50000"), path, codec))
         held("DuckDB, %s: 50,000 rows of thirteen types" % codec, differs(prog, path) is None, differs(prog, path))
 
@@ -579,10 +579,10 @@ def refused(prog, d):
         held(what + ": " + tag, code == 3 and err.startswith(tag + ": " + path) and err.count("\n") == 1 and (rows or not out)
              and (column is None or ", column %s: " % column in err), (code, out[:60], err))
 
-    for codec in ("zstd", "brotli", "lz4"):
+    for codec in ("brotli", "lz4"):
         pq.write_table(t, path, compression=codec)
         no("a file of " + codec, "parquet.unsupported-codec", column="n")
-    pq.write_table(t, path, compression={"n": "snappy", "s": "zstd"})
+    pq.write_table(t, path, compression={"n": "snappy", "s": "brotli"})
     code, out, err = run(prog, ["--columns", "n", path])
     held("and a column of that file that is Snappy is read", code == 0 and out.count(b"\n") == 3001, err)
     for e in ("DELTA_BINARY_PACKED", "BYTE_STREAM_SPLIT"):
@@ -713,6 +713,16 @@ def exact(prog, d):
     gives("a repeated run without its value", by_hand(*page(b"\x06", b"\x01" + three, 3), 3), 3, "parquet.damaged-data")
     gives("a text two bytes longer than the page", by_hand(*page(None, struct.pack("<I", 5) + b"abc", 1), 1, physical=6, optional=0), 3, "parquet.damaged-data")
     gives("a page of more values than its column", by_hand(*page(b"\x06\x01", three, 3), 2), 3, "parquet.damaged-page")
+    # Zstandard pages made here: one raw block of three numbers, its frame's content size one byte (RFC 8878)
+    def zstd_page(frame):
+        values = struct.pack("<3i", 7, -8, 9)
+        return by_hand(frame, small((1, 0), (2, len(values)), (3, len(frame)), (5, small((1, 3), (2, 0), (3, 3), (4, 3)))), 3, optional=0, codec=6)
+    block = struct.pack("<3i", 7, -8, 9)
+    raw = b"\x28\xb5\x2f\xfd" + bytes([0x20, len(block)]) + struct.pack("<I", 1 | len(block) << 3)[:3] + block
+    gives("a page of Zstandard", zstd_page(raw), 0, "c\n7\n-8\n9\n")
+    summed = b"\x28\xb5\x2f\xfd" + bytes([0x24, len(block)]) + struct.pack("<I", 1 | len(block) << 3)[:3] + block + b"\0\0\0\0"
+    gives("a page of Zstandard whose checksum is not its content's", zstd_page(summed), 3, "parquet.damaged-data")
+    gives("a page of Zstandard with bytes after its frame", zstd_page(raw + b"\x01"), 3, "parquet.damaged-data")
     gives("a number of eleven bytes in the footer", by_hand(*page(b"\x06\x01", three, 3), 3, version=b"\x15" + b"\x80" * 10 + b"\x00"), 3, "parquet.damaged-footer")
     gives("a footer as long as the file", good[:-8] + struct.pack("<I", len(good)) + b"PAR1", 3, "parquet.damaged-footer")
 
@@ -771,7 +781,7 @@ def damaged(prog, d, tries):
     rng = random.Random(2)
     path = os.path.join(d, "hurt.parquet")
     wrong, codes = None, {}
-    for codec in ("none", "snappy", "gzip"):
+    for codec in ("none", "snappy", "gzip", "zstd"):
         for version in ("1.0", "2.0"):
             pq.write_table(made(rng, 60, 0.3), path, compression=codec, data_page_version=version, data_page_size=200)
             good = open(path, "rb").read()

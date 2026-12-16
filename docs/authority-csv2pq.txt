@@ -11,10 +11,11 @@ never touches
     signals
     other programs
     foreign code
-provably pure (130 of 221)
+provably pure (149 of 247)
     abs
     addable
     alike
+    all_same
     bare
     base
     bit_length
@@ -28,6 +29,7 @@ provably pure (130 of 221)
     chunk_ints
     chunk_size
     chunks_of
+    code_of
     codec_of
     column
     columns_of
@@ -44,6 +46,8 @@ provably pure (130 of 221)
     decimal
     decimal
     decode
+    default_accuracy
+    default_norm
     digits
     dotted
     double
@@ -52,6 +56,7 @@ provably pure (130 of 221)
     equal
     exact_pow10
     find
+    find_state
     first_check
     floating
     found
@@ -61,6 +66,7 @@ provably pure (130 of 221)
     hash3
     head_ints
     held
+    high_bit
     in_range
     integer
     is_digit
@@ -72,10 +78,15 @@ provably pure (130 of 221)
     is_zero
     kind
     ldexp
+    le64
+    le_n
     lead_bits
     leap
     longest
+    low_mask
+    lshr
     marked
+    merge
     min
     missing
     most
@@ -89,6 +100,11 @@ provably pure (130 of 221)
     number
     number_at
     order_of
+    p1
+    p2
+    p3
+    p4
+    p5
     par_size
     past_digits
     physical
@@ -98,6 +114,7 @@ provably pure (130 of 221)
     pow2
     range_bytes
     reversed
+    rotl
     rows_of
     same
     second_range
@@ -142,3 +159,5 @@ provably pure (130 of 221)
     wide
     width
     width_of
+    xround
+    xxh64

@@ -65,7 +65,7 @@ no "a type there is not" 2 "csv2pq [--types" "n=integer" 'n\n1\n'
 no "types with no =" 2 "csv2pq [--types" "n" 'n\n1\n'
 
 printf 'a\n1\n' > "$d/in.csv"
-for codec in gzip snappy none; do
+for codec in gzip zstd snappy none; do
     "$to" --codec $codec "$d/in.csv" > "$d/t.parquet" 2> "$d/said" && "$from" "$d/t.parquet" | cmp -s - "$d/in.csv" && [ ! -s "$d/said" ]
     held "--codec $codec" $?
 done

@@ -11,10 +11,12 @@ never touches
     signals
     other programs
     foreign code
-provably pure (130 of 252)
+provably pure (151 of 284)
+    back_len
     bad
     bare_kind
     base
+    bits_at
     boolean
     bytes
     bytes
@@ -52,6 +54,8 @@ provably pure (130 of 252)
     debug_low
     decimal
     decode
+    default_accuracy
+    default_norm
     digit_count
     dotted
     elsewhere
@@ -71,6 +75,7 @@ provably pure (130 of 252)
     grisu
     group_count
     held
+    high_bit
     index
     index_kind
     int96
@@ -83,11 +88,19 @@ provably pure (130 of 252)
     le32
     le32
     le32_signed
+    le64
+    le_n
     limbs
     log10_pow2
     log10_pow5
+    looks_like
+    low_mask
+    lshr
     lsr
     mantissa
+    max_accuracy
+    max_symbol
+    merge
     most
     most_depth
     most_footer
@@ -103,6 +116,11 @@ provably pure (130 of 252)
     not_parquet
     of
     order_of
+    p1
+    p2
+    p3
+    p4
+    p5
     page
     plain
     plan_size
@@ -113,6 +131,7 @@ provably pure (130 of 252)
     repeated
     reversed
     room
+    rotl
     rows
     short_form
     shortest
@@ -142,3 +161,5 @@ provably pure (130 of 252)
     values
     wide
     width
+    xround
+    xxh64

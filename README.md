@@ -16,7 +16,7 @@ build/csv2pq --types 'day=date,total=decimal(12,2)' sales.csv > sales.parquet   
 |---|---|
 | columns | one value a row, null or not, inside structs too (`address.city`); a list or a map beside them does not stop the others |
 | encodings | plain, dictionary, run-length |
-| compression | Snappy, gzip, none |
+| compression | Snappy, gzip, Zstandard, none |
 | pages | versions 1 and 2, their checksums verified when they have them |
 | types | booleans; integers of 8 to 64 bits, signed or not; floats and doubles; decimals to 76 digits; text and bytes; dates; times; timestamps in milli-, micro- and nanoseconds, and Spark's INT96; UUIDs |
 
@@ -40,7 +40,7 @@ sixteen; from PyArrow's file, whose row groups are a million rows, 3.9 s and 0.8
 |---|---|
 | types | `boolean`, `int32`, `int64`, `double`, `decimal(p,s)` to 18 digits, `text`, `bytes`, `date`, `timestamp` (an instant, in UTC), `datetime` (with no zone); times to the microsecond |
 | nulls | in any column, unless its type ends in `!`: `id=int64!` |
-| compression | gzip, Snappy with `--codec snappy`, or none with `--codec none` |
+| compression | gzip, Zstandard with `--codec zstd`, Snappy with `--codec snappy`, or none with `--codec none` |
 | encodings | a dictionary for a column whose values repeat, where that is smaller, and plain values for the others |
 | form | version 1 pages of at most 1 MB of values, each with its checksum, in a row group for each 16 MB of CSV |
 

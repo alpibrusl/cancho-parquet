@@ -4,7 +4,7 @@ module parquet.writer;
 // Rows as a Parquet file. The caller says the columns, then gives every cell as text, a row after another, and writes the
 // bytes this makes where it wants them: the writer opens nothing and writes nothing.
 //
-//     open(heap, codec_of(name))            a file with no columns yet, its pages compressed with gzip, snappy or none
+//     open(heap, codec_of(name))            a file with no columns yet, its pages compressed with gzip, zstd, snappy or none
 //     column(heap, w, name, type, nulls)    one more column; the types are `parquet.values`'
 //     put(heap, w, text), null(heap, w)     the next cell: the columns' in their order, and then the next row's
 //     bytes(w), taken(w)                    what is to be written by now, and that it was
@@ -32,6 +32,7 @@ import std.bytes;
 import std.crc;
 import std.flate;
 import std.vec;
+import std.zstd;
 
 pub res struct Writer {
     names: buffer.Buffer,
@@ -49,7 +50,7 @@ pub res struct Writer {
     before: int,
     // the column of the next cell
     next: int,
-    // the format's number for it: 0 none, 1 Snappy, 2 gzip
+    // the format's number for it: 0 none, 1 Snappy, 2 gzip, 6 Zstandard
     codec: int,
     finished: bool,
 }
@@ -81,8 +82,8 @@ pub fn most_cell() -> [] int {
     return 67108864;
 }
 
-// The codec of a name, for `open`: "gzip" is the smallest, "snappy" the fastest to read and to write; -1 if it is neither nor
-// "none".
+// The codec of a name, for `open`: "zstd" (Zstandard) or "gzip" the smallest, "snappy" the fastest to read and to write; -1 if it is
+// none of them nor "none".
 pub fn codec_of[&n](name: &n [byte]) -> [] int {
     if bytes.equal(name, "none") {
         return 0;
@@ -93,6 +94,9 @@ pub fn codec_of[&n](name: &n [byte]) -> [] int {
     if bytes.equal(name, "gzip") {
         return 2;
     }
+    if bytes.equal(name, "zstd") {
+        return 6;
+    }
     return 0 - 1;
 }
 
@@ -100,7 +104,7 @@ pub fn codec_of[&n](name: &n [byte]) -> [] int {
 pub fn open[&h](heap: &!h Heap, codec: int) -> [heap] Writer {
     let out = buffer.append(heap, buffer.empty(heap, 65536), "PAR1");
     var known = codec;
-    if codec < 0 || codec > 2 {
+    if codec < 0 || codec > 2 && codec != 6 {
         known = 0;
     }
     return Writer { names: buffer.empty(heap, 256), columns: vec.empty(heap, 64, 0), cells: buffer.empty(heap, 65536), ends: vec.empty(heap, 1024, 0), groups: vec.empty(heap, 8, 0), chunks: vec.empty(heap, 64, 0), out: out, before: 0, next: 0, codec: known, finished: false };
@@ -621,6 +625,9 @@ fn packed[&h, &r](heap: &!h Heap, out: buffer.Buffer, raw: &r [byte], n: int, co
     if codec == 1 {
         buffer.drop(heap, small);
         small = snappy.encode(heap, raw);
+    } else if codec == 6 {
+        buffer.drop(heap, small);
+        small = zstd.compress(heap, raw);
     } else {
         buffer.drop(heap, small);
         small = flate.gzip(heap, raw);

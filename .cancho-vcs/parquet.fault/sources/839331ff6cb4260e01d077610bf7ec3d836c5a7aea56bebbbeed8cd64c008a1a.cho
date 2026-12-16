@@ -151,7 +151,7 @@ pub fn text(why: int) -> [] &static [byte] {
         return "a type this does not read";
     }
     if why == 7 {
-        return "compressed with a codec this does not read: it reads Snappy, gzip and none";
+        return "compressed with a codec this does not read: it reads Snappy, gzip, Zstandard and none";
     }
     if why == 8 {
         return "an encoding this does not read: it reads plain, dictionary and run-length";
