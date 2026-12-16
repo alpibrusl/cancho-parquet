@@ -13,7 +13,7 @@ Each imports only the ones above it, and all but `column` and `reader` are pure:
 | `parquet.runs` | the run-length and bit-packed hybrid: definition levels, dictionary indices, booleans |
 | `parquet.text` | a value as text |
 | `parquet.meta` | the footer as three tables of ints and one of names |
-| `parquet.column` | one column, a page at a time, from an open file |
+| `parquet.column` | one column, a page at a time, from an open file: as cells for `reader`, or on its own as integers |
 | `parquet.reader` | several columns as rows, 1,024 at a time |
 | `parquet.values` | text as a value of a type, or refused: `parquet.text` the other way |
 | `parquet.dictionary` | a column's distinct values, and which of them each cell is, for the writer |
@@ -149,6 +149,17 @@ lent, 16 MB, and says how much it wrote.
   by index within a batch and look the text up once an index.
 - **Some row groups alone** (`reader.open_bare_groups`) is `open_bare` with its first and last row group moved: each
   thread of a program can read row groups of its own with a `File` of its own, and a group past the file's last has no rows.
+- **A column on its own** (`column.ints`, `column.ints_at`) is for a program that reads some columns before others: one
+  that keeps the rows a condition holds of reads the condition's column first and the others at the rows it kept. It is
+  put at a row group with `column.start` and at each page with `column.turn`, as `reader` puts it, and gives integers, no
+  cells and no text: a bare column's values, or with `as_index` and for a column of text always, the index of each value's
+  word in the row group's dictionary, which `column.word` and `column.word_int` look up; a null is `column.null_mark()`.
+  A page with no nulls is one run of levels, passed over (`runs.skip_same`). `ints_at` passes over a page's rows and reads
+  only those at the places it is given, each at its own bits in a packed run (`runs.gather`). What cannot be given so (a
+  page of text written plain, an index of a page with no dictionary, `ints_at` of a page with a null) answers
+  `column.whole()` before it reads anything, and the program reads that row group as cells. `tests/columns.sh` holds both
+  to `open_bare`, column by column, over files of several row groups in each codec, and `smaller_test` holds `gather` and
+  `skip_same` to `take`.
 - **What a writer says of a row group** (`meta.chunk`, fields 4 to 9) is read from the footer and from nothing else: the
   least and the most value of an integer column (a signed one, an unsigned one of fewer than 64 bits, a decimal or date or
   time or timestamp stored as an integer) as `open_bare` gives them, when the writer wrote both, from the statistics or from

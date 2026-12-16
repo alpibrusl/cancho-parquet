@@ -239,3 +239,77 @@ pub fn encode[&h, &v](heap: &!h Heap, b: buffer.Buffer, values: &v [int], bits: 
     }
     return out;
 }
+
+// When the next `n` values are all `value`, in the one repeated run they are in, pass over them and answer true; else answer false
+// and give the same values as before (a run not yet begun may have been begun: the state is then the one `next` leaves before
+// its first value). For a page's levels: a page with no nulls is one run of the level that says a value is there.
+pub fn skip_same[&s, &r](src: &s [byte], st: &!r [int], value: int, n: int) -> [] bool {
+    if st[3] == 0 {
+        if !next_run(src, st) {
+            return false;
+        }
+    }
+    if st[4] == 0 && st[5] == value && st[3] >= n {
+        st[3] = st[3] - n;
+        return true;
+    }
+    return false;
+}
+
+// The next `n` values passed over, and those at the places sel[from..to] less `base` put at out[sel[j]] (the places ascending, each
+// from `base` to `base` + n - 1): a value of a repeated run is its run's, a packed one is read at its own bits, and the others are
+// not read. Answers the j after the last place put, or -1 where `take` would have stopped short of `n` (the data ends, or a run is
+// damaged); the state is then not to be used again.
+pub fn gather[&s, &r, &o, &l](src: &s [byte], st: &!r [int], out: &!o [int], sel: &l [int], from: int, to: int, base: int, n: int) -> [] int {
+    var j = from;
+    var pos = 0;
+    let bits = st[2];
+    let mask = (1 << bits) - 1;
+    let last = st[1] * 8;
+    let whole = len(src) - 8;
+    while pos < n {
+        if st[3] == 0 {
+            if !next_run(src, st) {
+                return 0 - 1;
+            }
+        }
+        var m = st[3];
+        if m > n - pos {
+            m = n - pos;
+        }
+        let stop = base + pos + m;
+        if st[4] == 0 {
+            let v = st[5];
+            while j < to && sel[j] < stop {
+                out[sel[j]] = v;
+                j = j + 1;
+            }
+        } else {
+            let first = st[5];
+            // a packed run's values must all be within the data, as `take` asks of each
+            if bits > 0 && first + m * bits > last {
+                return 0 - 1;
+            }
+            while j < to && sel[j] < stop {
+                let bit = first + (sel[j] - base - pos) * bits;
+                let at = bit >> 3;
+                var word = 0;
+                if at <= whole {
+                    word = load_le64(src, at);
+                } else {
+                    var b = 0;
+                    while at + b < len(src) {
+                        word = word | int_of(src[at + b]) << b * 8;
+                        b = b + 1;
+                    }
+                }
+                out[sel[j]] = word >> (bit & 7) & mask;
+                j = j + 1;
+            }
+            st[5] = first + m * bits;
+        }
+        st[3] = st[3] - m;
+        pos = pos + m;
+    }
+    return j;
+}
