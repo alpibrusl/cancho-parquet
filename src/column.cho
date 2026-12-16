@@ -905,98 +905,200 @@ fn cells_of[&h, &p, &w, &e, &s, &o, &l, &v](heap: &!h Heap, src: &p [byte], word
     borrow out as &o in {
         made = buffer.size(o);
     }
-    var cell = first;
-    var i = 0;
-    while why == 0 && i < n {
-        var here = true;
-        if present > 0 {
-            let level = runs.next(src, st[c_levels()..c_levels() + 8]);
-            if level < 0 || level > present {
-                why = fault.data();
+    // the rows' levels, and the indexes or booleans of those that are not null, are read first, each in one pass (`runs.take`): a
+    // level or index past what was read is -1, at the row whose own would have been
+    var levels = box_slice(heap, n + 1, 0);
+    var have_levels = n;
+    var present_rows = n;
+    if present > 0 {
+        borrow mut levels as &!lw in {
+            let lv = contents(lw);
+            have_levels = runs.take(src, st[c_levels()..c_levels() + 8], lv, 0, n);
+            present_rows = 0;
+            var j = 0;
+            while j < have_levels && lv[j] >= 0 && lv[j] <= present {
+                if lv[j] == present {
+                    present_rows = present_rows + 1;
+                }
+                j = j + 1;
             }
-            here = level == present;
         }
-        cells[cell] = made;
-        cells[cell + 2] = 0;
-        if indexed {
-            values[cell / 3] = 0 - 1;
+    }
+    let ran = encoding == 8 || physical == 0 && encoding == 3;
+    var keys = box_slice(heap, 1, 0);
+    var have_keys = 0;
+    if ran {
+        unbox_slice(heap, keys);
+        keys = box_slice(heap, present_rows + 1, 0);
+        borrow mut keys as &!kw in {
+            have_keys = runs.take(src, st[c_runs()..c_runs() + 8], contents(kw), 0, present_rows);
         }
-        if why != 0 {
-        } else if !here {
-            cells[cell + 2] = 1;
-        } else if encoding == 8 {
-            let k = runs.next(src, st[c_runs()..c_runs() + 8]);
-            if k < 0 || k >= known {
-                why = fault.data();
-            } else if keep && bare {
-                values[cell / 3] = load_le64(words, 8 * k);
-                cells[cell + 2] = 2;
-            } else if keep {
-                if indexed {
-                    values[cell / 3] = k;
-                }
-                var a = 0;
-                if k > 0 {
-                    a = vec.get(ends, k - 1);
-                }
-                let z = vec.get(ends, k);
-                out = buffer.append(heap, out, words[a..z]);
-                made = made + z - a;
+    }
+    borrow levels as &lr in {
+        borrow keys as &kr in {
+            let lv = contents(lr);
+            let ks = contents(kr);
+            var used = 0;
+            var cell = first;
+            var i = 0;
+            // integers of a batch where nothing can be at fault: every level and index was read and is one, and the plain values are all
+            // in the page; each is put as the loop below would put it, without asking again what kind of cell it is
+            var sure = keep && bare && made <= most && (present == 0 || have_levels == n);
+            var j = 0;
+            while sure && present > 0 && j < n {
+                sure = lv[j] >= 0 && lv[j] <= present;
+                j = j + 1;
             }
-        } else if physical == 0 {
-            var b = 0;
-            if encoding == 3 {
-                b = runs.next(src, st[c_runs()..c_runs() + 8]);
-            } else {
-                let bit = st[c_bit()];
-                st[c_bit()] = bit + 1;
-                if bit >= end * 8 {
-                    b = 0 - 1;
-                } else {
-                    b = int_of(src[bit >> 3]) >> (bit & 7) & 1;
+            if sure && encoding == 8 {
+                sure = have_keys == present_rows;
+                j = 0;
+                while sure && j < present_rows {
+                    sure = ks[j] >= 0 && ks[j] < known;
+                    j = j + 1;
                 }
+            } else if sure {
+                sure = physical == 1 && each == 4 || physical == 2 && each == 8;
+                sure = sure && each * present_rows <= end - from;
             }
-            if b < 0 {
-                why = fault.data();
-            } else if !keep {
-            } else if b == 1 {
-                out = buffer.append(heap, out, "true");
-                made = made + 4;
-            } else {
-                out = buffer.append(heap, out, "false");
-                made = made + 5;
-            }
-        } else {
-            let (a, z) = plain(src, from, end, each, physical);
-            if a < 0 {
-                why = fault.data();
-            } else {
-                from = z;
-                if !keep {
-                } else if bare {
-                    values[cell / 3] = value_of(src, a, st[c_type()..c_type() + 7]);
-                    cells[cell + 2] = 2;
-                } else if as_is {
-                    out = buffer.append(heap, out, src[a..z]);
-                    made = made + z - a;
-                } else {
-                    let k = written(src, a, z, st[c_type()..c_type() + 7], one);
-                    if k < 0 {
-                        why = fault.value();
+            if sure {
+                let narrow = st[c_type() + 4] == meta.unsigned() && st[c_type() + 5] < 64;
+                var mask = 0 - 1;
+                if narrow {
+                    mask = (1 << st[c_type() + 5]) - 1;
+                }
+                while i < n {
+                    cells[cell] = made;
+                    cells[cell + 1] = made;
+                    if present > 0 && lv[i] != present {
+                        cells[cell + 2] = 1;
                     } else {
-                        out = buffer.append(heap, out, one[0..k]);
-                        made = made + k;
+                        var v = 0;
+                        if encoding == 8 {
+                            v = load_le64(words, 8 * ks[used]);
+                            used = used + 1;
+                        } else {
+                            if physical == 1 {
+                                v = le32_signed(src, from);
+                            } else {
+                                v = load_le64(src, from);
+                            }
+                            from = from + each;
+                            if narrow {
+                                v = v & mask;
+                            }
+                        }
+                        values[cell / 3] = v;
+                        cells[cell + 2] = 2;
+                    }
+                    cell = cell + step;
+                    i = i + 1;
+                }
+            }
+            while why == 0 && i < n {
+                var here = true;
+                if present > 0 {
+                    var level = 0 - 1;
+                    if i < have_levels {
+                        level = lv[i];
+                    }
+                    if level < 0 || level > present {
+                        why = fault.data();
+                    }
+                    here = level == present;
+                }
+                cells[cell] = made;
+                cells[cell + 2] = 0;
+                if indexed {
+                    values[cell / 3] = 0 - 1;
+                }
+                if why != 0 {
+                } else if !here {
+                    cells[cell + 2] = 1;
+                } else if encoding == 8 {
+                    var k = 0 - 1;
+                    if used < have_keys {
+                        k = ks[used];
+                    }
+                    used = used + 1;
+                    if k < 0 || k >= known {
+                        why = fault.data();
+                    } else if keep && bare {
+                        values[cell / 3] = load_le64(words, 8 * k);
+                        cells[cell + 2] = 2;
+                    } else if keep {
+                        if indexed {
+                            values[cell / 3] = k;
+                        }
+                        var a = 0;
+                        if k > 0 {
+                            a = vec.get(ends, k - 1);
+                        }
+                        let z = vec.get(ends, k);
+                        out = buffer.append(heap, out, words[a..z]);
+                        made = made + z - a;
+                    }
+                } else if physical == 0 {
+                    var b = 0;
+                    if encoding == 3 {
+                        b = 0 - 1;
+                        if used < have_keys {
+                            b = ks[used];
+                        }
+                        used = used + 1;
+                    } else {
+                        let bit = st[c_bit()];
+                        st[c_bit()] = bit + 1;
+                        if bit >= end * 8 {
+                            b = 0 - 1;
+                        } else {
+                            b = int_of(src[bit >> 3]) >> (bit & 7) & 1;
+                        }
+                    }
+                    if b < 0 {
+                        why = fault.data();
+                    } else if !keep {
+                    } else if b == 1 {
+                        out = buffer.append(heap, out, "true");
+                        made = made + 4;
+                    } else {
+                        out = buffer.append(heap, out, "false");
+                        made = made + 5;
+                    }
+                } else {
+                    let (a, z) = plain(src, from, end, each, physical);
+                    if a < 0 {
+                        why = fault.data();
+                    } else {
+                        from = z;
+                        if !keep {
+                        } else if bare {
+                            values[cell / 3] = value_of(src, a, st[c_type()..c_type() + 7]);
+                            cells[cell + 2] = 2;
+                        } else if as_is {
+                            out = buffer.append(heap, out, src[a..z]);
+                            made = made + z - a;
+                        } else {
+                            let k = written(src, a, z, st[c_type()..c_type() + 7], one);
+                            if k < 0 {
+                                why = fault.value();
+                            } else {
+                                out = buffer.append(heap, out, one[0..k]);
+                                made = made + k;
+                            }
+                        }
                     }
                 }
+                cells[cell + 1] = made;
+                if made > most && why == 0 {
+                    why = full();
+                }
+                cell = cell + step;
+                i = i + 1;
             }
         }
-        cells[cell + 1] = made;
-        if made > most && why == 0 {
-            why = full();
-        }
-        cell = cell + step;
-        i = i + 1;
     }
+    unbox_slice(heap, levels);
+    unbox_slice(heap, keys);
     st[c_from()] = from;
     st[c_values()] = st[c_values()] - n;
     return (out, why);

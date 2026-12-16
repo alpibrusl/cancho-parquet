@@ -713,6 +713,26 @@ def exact(prog, d):
     gives("a repeated run without its value", by_hand(*page(b"\x06", b"\x01" + three, 3), 3), 3, "parquet.damaged-data")
     gives("a text two bytes longer than the page", by_hand(*page(None, struct.pack("<I", 5) + b"abc", 1), 1, physical=6, optional=0), 3, "parquet.damaged-data")
     gives("a page of more values than its column", by_hand(*page(b"\x06\x01", three, 3), 2), 3, "parquet.damaged-page")
+    # a dictionary of three numbers and a page of their indexes (RLE_DICTIONARY, two bits each), read as text and as integers
+    # (tests/bare.cho): a stream of indexes one short, an index past the dictionary and a level past the column's are each damage
+    tool = os.path.join(os.path.dirname(prog), "bare")
+
+    def by_index(runs, levels=b"\x06\x01"):
+        data = struct.pack("<I", len(levels)) + levels + b"\x02" + runs
+        head = small((1, 0), (2, len(data)), (3, len(data)), (5, small((1, 3), (2, 8), (3, 3), (4, 3))))
+        rest = three + bytes(head) + data
+        return by_hand(rest, small((1, 2), (2, len(three)), (3, len(three)), (7, small((1, 3), (2, 0)))), 3)
+
+    def both(what, file, code, text, status):
+        gives(what, file, code, text)
+        got = run(tool, [path])
+        held("by hand, as integers, " + what, got[1].decode().strip().split("\n")[-1] == status, got)
+
+    both("three indexes of a dictionary", by_index(b"\x06\x01"), 0, "c\n-8\n-8\n-8\n", "status 0")
+    both("indexes of a dictionary one short", by_index(b"\x04\x01"), 3, "parquet.damaged-data", "parquet.damaged-data")
+    both("an index past its dictionary", by_index(b"\x06\x03"), 3, "parquet.damaged-data", "parquet.damaged-data")
+    both("a level past the column's", by_hand(*page(b"\x06\x02", three, 3), 3), 3, "parquet.damaged-data", "parquet.damaged-data")
+    both("three numbers in the bytes of two", by_hand(*page(b"\x06\x01", three[:8], 3), 3), 3, "parquet.damaged-data", "parquet.damaged-data")
     # Zstandard pages made here: one raw block of three numbers, its frame's content size one byte (RFC 8878)
     def zstd_page(frame):
         values = struct.pack("<3i", 7, -8, 9)

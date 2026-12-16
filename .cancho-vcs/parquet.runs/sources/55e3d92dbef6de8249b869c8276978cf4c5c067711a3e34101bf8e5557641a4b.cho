@@ -103,6 +103,78 @@ pub fn next[&s, &r](src: &s [byte], st: &!r [int]) -> [] int {
     return word >> (bit & 7) & (1 << bits) - 1;
 }
 
+// The next values, up to `n`, into out[at..at + n], as `next` gives them one at a time: answers how many it gave, fewer than `n`
+// where `next` would have answered -1 (the data ends, or a run is damaged), and the state is then that of the value that was not
+// given. A repeated run is copied, and a packed one read without the state's round trip for each value.
+pub fn take[&s, &r, &o](src: &s [byte], st: &!r [int], out: &!o [int], at: int, n: int) -> [] int {
+    var got = 0;
+    while got < n {
+        if st[3] == 0 {
+            if !next_run(src, st) {
+                return got;
+            }
+        } else {
+            var m = st[3];
+            if m > n - got {
+                m = n - got;
+            }
+            if st[4] == 0 {
+                let v = st[5];
+                var i = at + got;
+                let stop = i + m;
+                while i < stop {
+                    out[i] = v;
+                    i = i + 1;
+                }
+                st[3] = st[3] - m;
+                got = got + m;
+            } else {
+                let bits = st[2];
+                var bit = st[5];
+                let last = st[1] * 8;
+                // the values whose bits end within the data: past them `next` answers -1
+                var fit = m;
+                if bits > 0 && bit + m * bits > last {
+                    fit = 0;
+                    if last >= bit {
+                        fit = (last - bit) / bits;
+                    }
+                }
+                let mask = (1 << bits) - 1;
+                let whole = len(src) - 8;
+                var i = at + got;
+                let stop = i + fit;
+                while i < stop {
+                    let from = bit >> 3;
+                    var word = 0;
+                    if from <= whole {
+                        word = load_le64(src, from);
+                    } else {
+                        var b = 0;
+                        while from + b < len(src) {
+                            word = word | int_of(src[from + b]) << b * 8;
+                            b = b + 1;
+                        }
+                    }
+                    out[i] = word >> (bit & 7) & mask;
+                    bit = bit + bits;
+                    i = i + 1;
+                }
+                st[5] = bit;
+                st[3] = st[3] - fit;
+                got = got + fit;
+                if fit < m {
+                    // `next` takes the value off its run before it finds that its bits run past the end
+                    st[3] = st[3] - 1;
+                    st[5] = bit + bits;
+                    return got;
+                }
+            }
+        }
+    }
+    return got;
+}
+
 // How many values are the same from k on.
 fn same[&v](values: &v [int], k: int) -> [] int {
     var to = k + 1;

@@ -181,6 +181,123 @@ fn runs_back[&h, &v](heap: &!h Heap, values: &v [int], bits: int) -> [heap] int 
     return size;
 }
 
+// `take`, `piece` values at a time, gives what `next` gives one at a time and stops where it does: the encoding of `values` with
+// its last `cut` bytes taken off the end, and off the bytes too if `trim` (else they are there and only the end says they are not).
+fn take_is_next[&h, &v](heap: &!h Heap, values: &v [int], bits: int, cut: int, trim: bool, piece: int) -> [heap] int {
+    let b = runs.encode(heap, buffer.empty(heap, 8), values, bits);
+    let one = box_slice(heap, len(values) + 1, 0);
+    let many = box_slice(heap, len(values) + 1, 0);
+    borrow b as &r in {
+        var size = buffer.size(r) - cut;
+        if size < 0 {
+            size = 0;
+        }
+        var src = buffer.bytes(r);
+        if trim {
+            src = buffer.bytes(r)[0..size];
+        }
+        borrow mut one as &!o in {
+            borrow mut many as &!m in {
+                let o2 = contents(o);
+                let m2 = contents(m);
+                region s {
+                    let a = alloc_slice[s](runs.state(), 0);
+                    let z = alloc_slice[s](runs.state(), 0);
+                    test.assert(runs.begin(a, 0, size, bits));
+                    test.assert(runs.begin(z, 0, size, bits));
+                    var got = 0;
+                    var going = true;
+                    while going && got < len(values) {
+                        let v = runs.next(src, a);
+                        if v < 0 {
+                            going = false;
+                        } else {
+                            o2[got] = v;
+                            got = got + 1;
+                        }
+                    }
+                    var took = 0;
+                    going = true;
+                    while going && took < len(values) {
+                        var k = piece;
+                        if k > len(values) - took {
+                            k = len(values) - took;
+                        }
+                        let t = runs.take(src, z, m2, took, k);
+                        took = took + t;
+                        going = t == k;
+                    }
+                    test.assert_eq(took, got);
+                    var i = 0;
+                    while i < got {
+                        test.assert_eq(m2[i], o2[i]);
+                        i = i + 1;
+                    }
+                    if cut == 0 {
+                        test.assert_eq(got, len(values));
+                        i = 0;
+                        while i < runs.state() {
+                            test.assert_eq(z[i], a[i]);
+                            i = i + 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    unbox_slice(heap, one);
+    unbox_slice(heap, many);
+    buffer.drop(heap, b);
+    return 0;
+}
+
+fn test_take_gives_what_next_gives[&h](heap: &!h Heap) -> [heap] int {
+    let values = box_slice(heap, 3000, 0);
+    var x = 7046029254386353131;
+    var round = 0;
+    while round < 1500 {
+        let bits = 1 + round % 32;
+        x = after(x);
+        let n = 1 + (x >> 8 & 0xffff) % 3000;
+        borrow mut values as &!v in {
+            let v2 = contents(v);
+            var i = 0;
+            while i < n {
+                x = after(x);
+                let one = x >> 20 & (1 << bits) - 1;
+                var left = 1;
+                if x >> 8 & 3 == 0 {
+                    left = 1 + (x >> 12 & 63);
+                }
+                while left > 0 && i < n {
+                    v2[i] = one;
+                    i = i + 1;
+                    left = left - 1;
+                }
+            }
+        }
+        x = after(x);
+        var piece = 1;
+        let p = x >> 30 & 7;
+        if p == 1 {
+            piece = 7;
+        } else if p == 2 {
+            piece = 8;
+        } else if p == 3 {
+            piece = 300;
+        } else if p >= 4 {
+            piece = 3000;
+        }
+        borrow values as &v in {
+            take_is_next(heap, contents(v)[0..n], bits, 0, false, piece);
+            take_is_next(heap, contents(v)[0..n], bits, 1 + (x >> 40 & 3), round % 2 == 0, piece);
+        }
+        round = round + 1;
+    }
+    unbox_slice(heap, values);
+    return 0;
+}
+
 fn test_runs_come_back[&h](heap: &!h Heap) -> [heap] int {
     let values = box_slice(heap, 3000, 0);
     var x = 88172645463325252;

@@ -16,11 +16,32 @@ import tempfile
 MUTANTS = [
     # bare values (reader.open_bare): each is noticed by the judge's `bared`, or by every other check for `open`
     ("reader", "return open_bare(heap, m, which, which[0..0]);", "return open_bare(heap, m, which, which);"),
-    ("column", "            } else if keep && bare {\n                values[cell / 3] = load_le64(words, 8 * k);", "            } else if false {\n                values[cell / 3] = load_le64(words, 8 * k);"),
+    # (not mutated: the general loop's integer of a dictionary index (`cells_of`), which only a batch that is not `sure` reaches: every such batch of a
+    # column read bare ends at a fault, which drops its cells; the direct loop's own are held by the mutants below)
     ("column", "    if t[4] == meta.unsigned() && t[5] < 64 {\n        v = v & (1 << t[5]) - 1;", "    if false {\n        v = v & (1 << t[5]) - 1;"),
     ("column", "    if t[0] == 1 {\n        v = le32_signed(src, from);\n    } else {\n        v = load_le64(src, from);\n    }\n    if t[4]", "    if t[0] == 99 {\n        v = le32_signed(src, from);\n    } else {\n        v = load_le64(src, from);\n    }\n    if t[4]"),
     ("column", "    return kind == meta.signed() || kind == meta.decimal();", "    return kind == meta.signed();"),
     ("column", "        return meta.of(m, c, 7) < 64;", "        return true;"),
+    # a batch's levels and indexes read in one pass (runs.take): each is noticed by every check of a column with nulls or a dictionary, or by the damaged files
+    ("runs", "                while i < stop {\n                    out[i] = v;", "                while i < stop {\n                    out[i] = 0;"),
+    ("runs", "            if m > n - got {\n                m = n - got;", "            if m > n - got + 1 {\n                m = n - got;"),
+    ("runs", "                if bits > 0 && bit + m * bits > last {", "                if false {"),
+    ("runs", "                    if from <= whole {", "                    if from <= whole + 1 {"),
+    ("runs", "                    out[i] = word >> (bit & 7) & mask;", "                    out[i] = word >> (bit & 6) & mask;"),
+    ("runs", "                st[5] = bit;\n                st[3] = st[3] - fit;", "                st[3] = st[3] - fit;"),
+    ("column", "            while j < have_levels && lv[j] >= 0 && lv[j] <= present {\n                if lv[j] == present {", "            while j < have_levels && lv[j] >= 0 && lv[j] <= present {\n                if lv[j] >= 0 {"),
+    ("column", "                    if i < have_levels {\n                        level = lv[i];", "                    if i < n {\n                        level = lv[i];"),
+    ("column", "                    if used < have_keys {\n                        k = ks[used];", "                    if used < present_rows {\n                        k = ks[used];"),
+    # integers of a batch with nothing at fault (`sure`): each is noticed by the judge's `bared`, or by the damaged files
+    ("column", "                sure = lv[j] >= 0 && lv[j] <= present;", "                sure = true;"),
+    ("column", "                sure = have_keys == present_rows;", "                sure = true;"),
+    ("column", "                    sure = ks[j] >= 0 && ks[j] < known;", "                    sure = true;"),
+    ("column", "                sure = sure && each * present_rows <= end - from;", "                sure = sure;"),
+    ("column", "                    if present > 0 && lv[i] != present {\n                        cells[cell + 2] = 1;", "                    if false {\n                        cells[cell + 2] = 1;"),
+    ("column", "                            v = load_le64(words, 8 * ks[used]);\n                            used = used + 1;", "                            v = load_le64(words, 8 * ks[used]);"),
+    ("column", "                            if physical == 1 {\n                                v = le32_signed(src, from);", "                            if physical == 99 {\n                                v = le32_signed(src, from);"),
+    ("column", "                            if narrow {\n                                v = v & mask;", "                            if false {\n                                v = v & mask;"),
+    ("column", "                            from = from + each;\n                            if narrow {", "                            if narrow {"),
     # row groups alone (reader.open_bare_groups): each is noticed by the judge's `bared`
     ("reader", "last: to, skip: 0, limit: 0 - 1", "last: to + 1, skip: 0, limit: 0 - 1"),
     ("reader", "group: from - 1, left: 0, stride: stride, weight: weight, fault_in: fault_in, last: to", "group: from, left: 0, stride: stride, weight: weight, fault_in: fault_in, last: to"),
@@ -34,9 +55,9 @@ MUTANTS = [
     ("column", "                most = h[1] - 4;", "                most = h[1] - 40;"),
     ("column", "    if meta.of(m, c, 2) != 6 || meta.chunk(m, g, c, 9) != 1 || at < 0 {", "    if meta.chunk(m, g, c, 9) != 1 || at < 0 {"),
     # dictionary indexes (reader.open_bare, 2): each is noticed by the judge's `bared`
-    ("column", "                if indexed {\n                    values[cell / 3] = k;", "                if false {\n                    values[cell / 3] = k;"),
+    ("column", "                        if indexed {\n                            values[cell / 3] = k;", "                        if false {\n                            values[cell / 3] = k;"),
     ("column", "                    values[cell / 3] = k;", "                    values[cell / 3] = 0;"),
-    ("column", "        if indexed {\n            values[cell / 3] = 0 - 1;", "        if false {\n            values[cell / 3] = 0 - 1;"),
+    ("column", "                if indexed {\n                    values[cell / 3] = 0 - 1;", "                if false {\n                    values[cell / 3] = 0 - 1;"),
     ("reader", "bare[i] == 2 && column.index_kind(m, which[i])", "bare[i] == 3 && column.index_kind(m, which[i])"),
     ("column", "if made > most && why == 0 {", "if false {"),
     ("column", "if why == 0 && made + 8 * i > most {", "if false {"),
