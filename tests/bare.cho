@@ -1,15 +1,17 @@
 edition 9;
 
-// bare -- every column of a file, each asked for bare or for its dictionary indexes (`reader.open_bare`), for tests/judge.py: a
-// line `group G` before each batch, then a row a line, its cells joined by commas, a bare cell as `=` and its integer, a null as
-// `null`, any other cell as its text in hex, and for a column asked for its indexes `#` and the index; then `status 0` or the
-// fault's tag.
+// bare -- every column of a file, each asked for bare, for its dictionary indexes or, a DOUBLE, for its bits (`reader.open_bare`),
+// for tests/judge.py: a line `group G` before each batch, then a row a line, its cells joined by commas, a bare cell as `=` and its
+// integer, a null as `null`, a double given as its bits as the text `text.put_double` makes of it in hex (the text it has when it is
+// not asked for its bits, which judge.py holds to PyArrow), any other cell as its text in hex, and for a column asked for its indexes
+// `#` and the index; then `status 0` or the fault's tag.
 //
 //     bare <file> [FROM TO]     (FROM TO: the rows of row groups FROM to TO - 1 alone, `reader.open_bare_groups`)
 
 import parquet.fault;
 import parquet.meta;
 import parquet.reader;
+import parquet.text;
 import std.buffer;
 
 fn hex_digit(d: int) -> [] byte {
@@ -17,6 +19,23 @@ fn hex_digit(d: int) -> [] byte {
         return byte_of('0' + d);
     }
     return byte_of('a' + d - 10);
+}
+
+// The text of the double whose bits are `v`, in hex.
+fn put_hex[&h](heap: &!h Heap, out: buffer.Buffer, v: int) -> [heap] buffer.Buffer {
+    var o = out;
+    var one = box_slice(heap, 64, byte_of(0));
+    borrow mut one as &!w in {
+        let n = text.put_double(contents(w), 0, float_of_bits(v));
+        var j = 0;
+        while j < n {
+            o = buffer.push(heap, o, hex_digit(int_of(contents(w)[j]) >> 4));
+            o = buffer.push(heap, o, hex_digit(int_of(contents(w)[j]) & 15));
+            j = j + 1;
+        }
+    }
+    unbox_slice(heap, one);
+    return o;
 }
 
 // `v` as decimal digits, a minus first if it is negative (every int64, the smallest too)
@@ -71,6 +90,8 @@ fn rows[&h, &i, &f](heap: &!h Heap, io: &!i Io, file: &!f File, from: int, to: i
                 while c < meta.count(m) {
                     if reader.index_kind(m, c) {
                         contents(aw)[c] = 2;
+                    } else if reader.bits_kind(m, c) {
+                        contents(aw)[c] = 3;
                     }
                     c = c + 1;
                 }
@@ -114,6 +135,8 @@ fn rows[&h, &i, &f](heap: &!h Heap, io: &!i Io, file: &!f File, from: int, to: i
                                     let flag = contents(rr.cells)[at + 2];
                                     if flag == 1 {
                                         out = buffer.append(heap, out, "null");
+                                    } else if flag == 2 && reader.bits_kind(m, contents(w)[i]) {
+                                        out = put_hex(heap, out, contents(rr.values)[row * k + i]);
                                     } else if flag == 2 {
                                         out = buffer.push(heap, out, byte_of('='));
                                         out = put_int(heap, out, contents(rr.values)[row * k + i]);
