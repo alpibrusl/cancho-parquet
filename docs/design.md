@@ -143,6 +143,10 @@ lent, 16 MB, and says how much it wrote.
   and makes no text: its cell is marked 2 and the integer is in `values`, at the cell's place over 3. A dictionary of such a
   column holds 8 bytes a word. A program that only adds or compares integers, as `table` does for a group, is spared writing
   them as digits and reading them back. A null is a null as before.
+- **A double as its bits** (`reader.open_bare`, 3; `reader.bits_kind`, a DOUBLE) is a bare column whose integer is the
+  double's 64 bits, for a program that adds doubles exactly from their bits. A NaN and an infinity of either sign are cells of
+  text as before, as a program that refuses them reads them from their text. judge.py holds it through tests/bare.cho, which
+  writes each double given so as the text `text.put_double` makes, the text it has when it is read as text.
 - **A column with its indexes** (`reader.open_bare`, 2; a column of text or bytes) is made text as before, and each cell's
   place in `values` is the index of its word in the dictionary of its row group, or -1 for a null and for a page written
   plain (a writer may stop using a dictionary that grew too large). A batch is in one row group, so a program can count

@@ -11,12 +11,13 @@ never touches
     signals
     other programs
     foreign code
-provably pure (151 of 284)
+provably pure (153 of 286)
     back_len
     bad
     bare_kind
     base
     bits_at
+    bits_kind
     boolean
     bytes
     bytes
@@ -64,6 +65,7 @@ provably pure (151 of 284)
     equal
     exponent_of
     fault_column
+    finite_bits
     first_range
     fixed
     floating

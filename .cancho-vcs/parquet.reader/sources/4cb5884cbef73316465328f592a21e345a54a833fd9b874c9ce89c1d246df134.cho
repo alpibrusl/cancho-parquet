@@ -157,6 +157,11 @@ pub fn bare_kind[&m](m: &m meta.Meta, c: int) -> [] bool {
     return column.bare_kind(m, c);
 }
 
+// Whether column c can be given as its bits (`open_bare`, 3): a DOUBLE (`column.bits_kind`).
+pub fn bits_kind[&m](m: &m meta.Meta, c: int) -> [] bool {
+    return column.bits_kind(m, c);
+}
+
 // Whether column c can be given with its dictionary indexes (`open_bare`, 2): a column of text or bytes.
 pub fn index_kind[&m](m: &m meta.Meta, c: int) -> [] bool {
     return column.index_kind(m, c);
@@ -164,6 +169,8 @@ pub fn index_kind[&m](m: &m meta.Meta, c: int) -> [] bool {
 
 // `open`, with the columns i whose bare[i] is 1 given bare where `bare_kind` takes them: such a cell that is not null is
 // marked 2 and has no text, and its integer (the unscaled value of a decimal) is values[its place / 3].
+// A column whose bare[i] is 3, where `bits_kind` takes it (a DOUBLE), is given so too: its cell is the double's 64 bits when it is finite, and its
+// text when it is not (`column.bits_kind`).
 // A column whose bare[i] is 2, where `index_kind` takes it, keeps its text, and values[its place / 3] is the index of its word in
 // the dictionary of the batch's row group, or -1 for a null and a cell of a page written plain.
 pub fn open_bare[&h, &m, &w, &b](heap: &!h Heap, m: &m meta.Meta, which: &w [int], bare: &b [int]) -> [heap] Rows {
@@ -172,7 +179,7 @@ pub fn open_bare[&h, &m, &w, &b](heap: &!h Heap, m: &m meta.Meta, which: &w [int
     while i > 0 {
         i = i - 1;
         var c = column.empty(heap, m, which[i]);
-        if i < len(bare) && bare[i] == 1 && column.bare_kind(m, which[i]) {
+        if i < len(bare) && (bare[i] == 1 && column.bare_kind(m, which[i]) || bare[i] == 3 && column.bits_kind(m, which[i])) {
             borrow mut c as &!cw in {
                 column.set_bare(cw);
             }
